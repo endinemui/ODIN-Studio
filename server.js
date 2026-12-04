@@ -1,0 +1,1175 @@
+import express from 'express';
+import cors from 'cors';
+import cron from 'node-cron';
+import dotenv from 'dotenv';
+import fs from 'fs/promises';
+
+dotenv.config();
+
+const STATE_FILE = './radar_state.json';
+const MAIN_ACCOUNT = (process.env.MAIN_ACCOUNT || '0xAndrey_').replace('@', '').trim();
+const DEFAULT_MODEL = process.env.GEMINI_MODEL || 'gemini-3.6-flash';
+const FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+
+const AUTONOMOUS_AGENT = String(process.env.AUTONOMOUS_AGENT).toLowerCase() === 'true';
+const AUTO_DISCOVER_ACCOUNTS = String(process.env.AUTO_DISCOVER_ACCOUNTS).toLowerCase() === 'true';
+
+const MAX_TRACKED_ACCOUNTS = 24;
+const DEFAULT_BENCHMARKS = [
+  'Denche2005',
+  'IlyaPion',
+  'tuanle',
+  'marlbuilds',
+  'thomasvdakker',
+  'levelsio',
+  'rauchg'
+];
+
+const BROWSER_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+const app = express();
+app.use(cors());
+app.use(express.json({ limit: '15mb' }));
+
+let state = {
+  mainAccount: MAIN_ACCOUNT,
+  trackedAccounts: [MAIN_ACCOUNT, ...DEFAULT_BENCHMARKS],
+  risingAccounts: [],
+  seenIds: [],
+  latestTweetsCache: [],
+  hnTrendsCache: [],
+  lastDiscoveryAt: 0,
+  autoDraftsCache: {
+    'post-studio': '',
+    'dialog-helper': '',
+    grok: '',
+    'grok-core': '',
+    researcher: '',
+    'news-radar': '',
+    'hook-lab': '',
+    'reply-radar': '',
+    'x-growth-strategist': '',
+    'growth-strategist': '',
+    'analytics-coach': '',
+    'post-mortem': '',
+    'sponsorship-hunter': '',
+    'invoice-chaser': '',
+    scout: ''
+  },
+  agentLogs: []
+};
+
+const profileCache = new Map();
+let isScanning = false;
+
+// ==========================================
+// 1. УТИЛИТЫ И СОРТИРОВКА ПО СВЕЖЕСТИ
+// ==========================================
+function isLoginWallText(text = '') {
+  const markers = [
+    'Log in or sign up for X',
+    'Log in to X',
+    'See what’s happening',
+    "See what's happening",
+    'mode=login&redirect_after_login'
+  ];
+  return markers.some((m) => text.includes(m));
+}
+
+function ensureMainAccountFirst(list) {
+  const cleaned = list.map((a) => String(a || '').replace('@', '').trim()).filter(Boolean);
+  const withoutMain = cleaned.filter((a) => a.toLowerCase() !== MAIN_ACCOUNT.toLowerCase());
+  return [MAIN_ACCOUNT, ...new Set(withoutMain)].slice(0, MAX_TRACKED_ACCOUNTS);
+}
+
+function getTimestamp(createdAt) {
+  if (!createdAt) return 0;
+  const ts = Date.parse(createdAt);
+  return Number.isNaN(ts) ? 0 : ts;
+}
+
+function getAgeHours(createdAt) {
+  const ts = getTimestamp(createdAt);
+  if (!ts) return 999;
+  return Math.max(0, (Date.now() - ts) / 3600000);
+}
+
+function formatAgeLabel(ageHours) {
+  if (ageHours >= 900) return 'recent';
+  if (ageHours < 1) return `${Math.max(1, Math.round(ageHours * 60))}m ago`;
+  if (ageHours < 48) return `${Math.round(ageHours)}h ago`;
+  return `${Math.round(ageHours / 24)}d ago`;
+}
+
+function sortTweetsNewestFirst(tweets = []) {
+  return [...tweets].sort((a, b) => getTimestamp(b.createdAt) - getTimestamp(a.createdAt));
+}
+
+function computeViralScore(t) {
+  const ageH = getAgeHours(t.createdAt);
+  const freshnessBoost = ageH <= 1 ? 7.0 : ageH <= 6 ? 4.5 : ageH <= 24 ? 2.5 : ageH <= 48 ? 1.1 : 0.15;
+  const eng = (t.likes || 0) * 2 + (t.replies || 0) * 4 + (t.reposts || 0) * 3 + (t.views || 0) * 0.015;
+  const followers = t.authorFollowers || 0;
+  const sizeWeight = followers >= 500 && followers <= 85000 ? 2.0 : followers > 300000 ? 0.5 : 1.0;
+  return (eng + 10) * freshnessBoost * sizeWeight;
+}
+
+async function fetchJsonWithRetry(url, retries = 3, timeoutMs = 12000) {
+  for (let i = 0; i < retries; i++) {
+    try {
+      const res = await fetch(url, {
+        headers: { 'User-Agent': BROWSER_UA, Accept: 'application/json' },
+        signal: AbortSignal.timeout(timeoutMs)
+      });
+      if (res.ok) return await res.json();
+    } catch {
+      // retry
+    }
+    await new Promise((r) => setTimeout(r, 400 * (i + 1)));
+  }
+  return null;
+}
+
+async function loadState() {
+  try {
+    const raw = await fs.readFile(STATE_FILE, 'utf-8');
+    const parsed = JSON.parse(raw);
+    const profileChanged = !parsed.mainAccount || parsed.mainAccount.toLowerCase() !== MAIN_ACCOUNT.toLowerCase();
+
+    const baseList = profileChanged
+      ? [MAIN_ACCOUNT, ...DEFAULT_BENCHMARKS, ...(parsed.trackedAccounts || [])]
+      : parsed.trackedAccounts || state.trackedAccounts;
+
+    const cleanedTweets = (parsed.latestTweetsCache || []).filter((t) => !isLoginWallText(t.text));
+
+    state = {
+      ...state,
+      ...parsed,
+      mainAccount: MAIN_ACCOUNT,
+      trackedAccounts: ensureMainAccountFirst(baseList),
+      risingAccounts: Array.isArray(parsed.risingAccounts) ? parsed.risingAccounts : [],
+      hnTrendsCache: Array.isArray(parsed.hnTrendsCache) ? parsed.hnTrendsCache : [],
+      latestTweetsCache: sortTweetsNewestFirst(cleanedTweets),
+      lastDiscoveryAt: profileChanged ? 0 : parsed.lastDiscoveryAt || 0,
+      autoDraftsCache: profileChanged
+        ? { ...state.autoDraftsCache }
+        : { ...state.autoDraftsCache, ...(parsed.autoDraftsCache || {}) }
+    };
+  } catch {
+    state.mainAccount = MAIN_ACCOUNT;
+    state.trackedAccounts = ensureMainAccountFirst(state.trackedAccounts);
+  }
+}
+
+async function saveState() {
+  state.mainAccount = MAIN_ACCOUNT;
+  state.seenIds = state.seenIds.slice(-800);
+  state.agentLogs = state.agentLogs.slice(-60);
+  state.risingAccounts = state.risingAccounts.slice(-25);
+  state.latestTweetsCache = sortTweetsNewestFirst(state.latestTweetsCache);
+  await fs.writeFile(STATE_FILE, JSON.stringify(state, null, 2));
+}
+
+function logAgent(message) {
+  const entry = `[${new Date().toLocaleTimeString()}] ${message}`;
+  console.log('[ODIN]', message);
+  state.agentLogs.push(entry);
+}
+
+// ==========================================
+// 2. ПАРСИНГ ЛЕНТЫ X
+// ==========================================
+function mapFxTweet(t, fallbackUsername = '') {
+  const handle = t.author?.screen_name || t.author?.userName || fallbackUsername;
+  const id = String(t.id || t.id_str || '');
+  const text = (t.text || t.full_text || '').replace(/\s+/g, ' ').trim();
+  return {
+    id: id || `${handle}_${Date.now()}`,
+    author: `@${handle}`,
+    authorFollowers: t.author?.followers || t.author?.followers_count || 0,
+    via: fallbackUsername ? `@${fallbackUsername}` : null,
+    text,
+    likes: t.likes ?? t.favorite_count ?? 0,
+    replies: t.replies ?? t.reply_count ?? 0,
+    reposts: t.retweets ?? t.reposts ?? 0,
+    views: t.views ?? 0,
+    createdAt: t.created_at || t.createdAt || null,
+    url: t.url || (id ? `https://x.com/${handle}/status/${id}` : `https://x.com/${handle}`)
+  };
+}
+
+async function getProfileInfo(username) {
+  const clean = username.replace('@', '').trim();
+  const key = clean.toLowerCase();
+  const cached = profileCache.get(key);
+  if (cached && Date.now() - cached.ts < 12 * 3600 * 1000) return cached.data;
+
+  const data = await fetchJsonWithRetry(`https://api.fxtwitter.com/2/profile/${encodeURIComponent(clean)}`, 2);
+  const user = data?.user || data?.profile || null;
+  if (user) {
+    const info = {
+      handle: user.screen_name || clean,
+      name: user.name || clean,
+      followers: user.followers || user.followers_count || 0,
+      following: user.following || user.friends_count || 0,
+      bio: user.description || ''
+    };
+    profileCache.set(key, { ts: Date.now(), data: info });
+    return info;
+  }
+  return null;
+}
+
+async function fetchStatusById(id) {
+  if (!/^\d+$/.test(String(id))) return null;
+  const data = await fetchJsonWithRetry(`https://api.fxtwitter.com/2/status/${id}`, 2);
+  const s = data?.status || data?.tweet;
+  return s ? mapFxTweet(s) : null;
+}
+
+async function fetchViaFxTwitterApi(username) {
+  const url = `https://api.fxtwitter.com/2/profile/${encodeURIComponent(username)}/statuses?count=15`;
+  const data = await fetchJsonWithRetry(url, 3);
+  const list = data?.results || data?.statuses || data?.tweets || [];
+  if (!Array.isArray(list) || !list.length) return null;
+
+  const profile = await getProfileInfo(username);
+  const tweets = list
+    .map((t) => {
+      const mapped = mapFxTweet(t, username);
+      if (!mapped.authorFollowers && mapped.author.toLowerCase() === `@${username.toLowerCase()}` && profile) {
+        mapped.authorFollowers = profile.followers;
+      }
+      return mapped;
+    })
+    .filter((t) => t.text.length > 0 && !isLoginWallText(t.text))
+    .slice(0, 12);
+
+  return tweets.length ? tweets : null;
+}
+
+function decodeHtml(str = '') {
+  return str
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&apos;/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function fetchViaFxTwitterRss(username) {
+  const url = `https://fxtwitter.com/${encodeURIComponent(username)}/feed.xml?count=10`;
+  const res = await fetch(url, {
+    headers: { 'User-Agent': BROWSER_UA, Accept: 'application/rss+xml, application/xml, text/xml' },
+    signal: AbortSignal.timeout(15000)
+  });
+  if (!res.ok) return null;
+
+  const xml = await res.text();
+  const items = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)];
+  if (!items.length) return null;
+
+  const rawTweets = items
+    .map((m) => {
+      const block = m[1];
+      const link = decodeHtml(block.match(/<link>([\s\S]*?)<\/link>/)?.[1] || '');
+      const statusId = link.match(/status\/(\d+)/)?.[1];
+      const text = decodeHtml(
+        block.match(/<description>([\s\S]*?)<\/description>/)?.[1] ||
+        block.match(/<title>([\s\S]*?)<\/title>/)?.[1] ||
+        ''
+      );
+      const createdAt = block.match(/<pubDate>([\s\S]*?)<\/pubDate>/)?.[1]?.trim() || null;
+
+      return {
+        id: statusId || `${username}_${Buffer.from(text.slice(0, 24)).toString('base64')}`,
+        author: `@${username}`,
+        authorFollowers: 0,
+        via: `@${username}`,
+        text,
+        likes: 0,
+        replies: 0,
+        reposts: 0,
+        views: 0,
+        createdAt,
+        url: link || `https://x.com/${username}`
+      };
+    })
+    .filter((t) => t.text.length > 0 && !isLoginWallText(t.text))
+    .slice(0, 8);
+
+  const hydrated = [];
+  for (const t of rawTweets) {
+    if (/^\d+$/.test(t.id) && hydrated.length < 5) {
+      const full = await fetchStatusById(t.id);
+      if (full) {
+        hydrated.push(full);
+        continue;
+      }
+    }
+    hydrated.push(t);
+  }
+
+  return hydrated.length ? hydrated : null;
+}
+
+async function fetchViaJina(username) {
+  const url = `https://r.jina.ai/https://x.com/${encodeURIComponent(username)}`;
+  const res = await fetch(url, {
+    headers: { Accept: 'text/plain', 'User-Agent': BROWSER_UA },
+    signal: AbortSignal.timeout(18000)
+  });
+  if (!res.ok) return null;
+
+  const text = await res.text();
+  if (!text || text.length < 250 || isLoginWallText(text)) return null;
+
+  return [{
+    id: `${username}_${Date.now()}`,
+    author: `@${username}`,
+    authorFollowers: 0,
+    via: `@${username}`,
+    text: text.slice(0, 2000).replace(/\s+/g, ' ').trim(),
+    likes: 0,
+    replies: 0,
+    reposts: 0,
+    views: 0,
+    createdAt: new Date().toISOString(),
+    url: `https://x.com/${username}`
+  }];
+}
+
+async function fetchUserTweets(username) {
+  const cleanUser = username.replace('@', '').trim();
+  const sources = [
+    ['FxTwitterAPI', fetchViaFxTwitterApi],
+    ['FxTwitterRSS', fetchViaFxTwitterRss],
+    ['JinaReader', fetchViaJina]
+  ];
+
+  for (const [name, fn] of sources) {
+    try {
+      const tweets = await fn(cleanUser);
+      if (tweets && tweets.length > 0) return { source: name, tweets };
+    } catch (err) {
+      console.error(`[${name} @${cleanUser}]:`, err.cause?.code || err.message);
+    }
+  }
+  throw new Error('Профиль недоступен');
+}
+
+// ==========================================
+// 3. АВТОПОИСК БЫСТРОРАСТУЩИХ АККАУНТОВ И ТРЕНДОВ
+// ==========================================
+async function fetchHackerNewsTopics() {
+  try {
+    const url =
+      'https://hn.algolia.com/api/v1/search_by_date?query=claude%20OR%20cursor%20OR%20%22vibe%20coding%22%20OR%20saas%20OR%20agent&tags=story&numericFilters=points%3E25';
+    const data = await fetchJsonWithRetry(url, 2, 10000);
+    return (data?.hits || []).slice(0, 6).map((h) => ({
+      title: h.title,
+      points: h.points || 0,
+      comments: h.num_comments || 0,
+      url: h.url || `https://news.ycombinator.com/item?id=${h.objectID}`
+    }));
+  } catch {
+    return [];
+  }
+}
+
+async function searchXViaDuckDuckGo(query) {
+  try {
+    const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}&df=d`;
+    const res = await fetch(url, {
+      headers: { 'User-Agent': BROWSER_UA },
+      signal: AbortSignal.timeout(12000)
+    });
+    if (!res.ok) return [];
+
+    const html = await res.text();
+    const matches = [...html.matchAll(/https?:\/\/(?:x|twitter)\.com\/([A-Za-z0-9_]{2,20})\/status\/(\d+)/g)];
+    const unique = new Map();
+    for (const m of matches) {
+      const handle = m[1];
+      const id = m[2];
+      if (!['i', 'home', 'search', 'explore'].includes(handle.toLowerCase())) {
+        unique.set(id, { handle, id });
+      }
+    }
+
+    const hydrated = [];
+    for (const { id } of [...unique.values()].slice(0, 6)) {
+      const tweet = await fetchStatusById(id);
+      if (tweet) hydrated.push(tweet);
+    }
+    return hydrated;
+  } catch {
+    return [];
+  }
+}
+
+async function discoverRisingAccounts(collectedTweets = []) {
+  const trackedSet = new Set(state.trackedAccounts.map((a) => a.toLowerCase()));
+  const candidates = new Map();
+
+  const registerCandidate = async (handle, sampleText, baseScore = 10, knownFollowers = 0) => {
+    const clean = String(handle || '').replace('@', '').trim();
+    if (!clean || clean.length < 3) return;
+    const key = clean.toLowerCase();
+    if (trackedSet.has(key) || ['i', 'grok', 'home', 'x'].includes(key)) return;
+
+    let followers = knownFollowers;
+    let bio = '';
+    if (!followers) {
+      const info = await getProfileInfo(clean);
+      if (info) {
+        followers = info.followers || 0;
+        bio = info.bio || '';
+      }
+    }
+
+    if (followers > 90000 || (followers > 0 && followers < 300)) return;
+
+    const prev = candidates.get(key);
+    if (!prev || baseScore > prev.score) {
+      candidates.set(key, { handle: clean, followers, bio, score: baseScore, sampleText });
+    }
+  };
+
+  for (const t of collectedTweets) {
+    const author = t.author.replace('@', '').trim();
+    if (getAgeHours(t.createdAt) <= 48) {
+      await registerCandidate(author, t.text.slice(0, 180), computeViralScore(t), t.authorFollowers);
+    }
+    const mentions = t.text.match(/@([A-Za-z0-9_]{3,20})/g) || [];
+    for (const m of mentions.slice(0, 2)) {
+      await registerCandidate(m, `Упомянут в ${t.author}: ${t.text.slice(0, 140)}`, 15);
+    }
+  }
+
+  const seedHandles = [
+    MAIN_ACCOUNT,
+    ...state.trackedAccounts.filter((a) => !['karpathy', 'sama'].includes(a.toLowerCase())).slice(1, 3)
+  ];
+  for (const seed of seedHandles) {
+    try {
+      const folData = await fetchJsonWithRetry(
+        `https://api.fxtwitter.com/2/profile/${encodeURIComponent(seed)}/following?count=25`,
+        2
+      );
+      const folList = folData?.results || folData?.users || folData?.following || [];
+      for (const u of folList.slice(0, 10)) {
+        const h = u.screen_name || u.username;
+        if (h) await registerCandidate(h, u.description || `Following of @${seed}`, 25, u.followers || 0);
+      }
+    } catch {
+      // ок
+    }
+  }
+
+  const topFresh = [...collectedTweets]
+    .filter((t) => /^\d+$/.test(t.id) && getAgeHours(t.createdAt) <= 24)
+    .sort((a, b) => computeViralScore(b) - computeViralScore(a))
+    .slice(0, 3);
+
+  for (const post of topFresh) {
+    const conv = await fetchJsonWithRetry(`https://api.fxtwitter.com/2/conversation/${post.id}?count=15`, 2);
+    const replies = conv?.replies || conv?.results || conv?.statuses || [];
+    for (const r of replies.slice(0, 8)) {
+      const mapped = mapFxTweet(r);
+      await registerCandidate(
+        mapped.author,
+        `Reply to ${post.author}: ${mapped.text.slice(0, 150)}`,
+        20 + (mapped.likes || 0) * 2,
+        mapped.authorFollowers
+      );
+    }
+  }
+
+  const ddgQueries = [
+    'site:x.com "building in public" "mrr" OR "vibe coding"',
+    'site:x.com "claude code" OR "micro saas" "followers"'
+  ];
+  for (const q of ddgQueries) {
+    const found = await searchXViaDuckDuckGo(q);
+    for (const t of found) {
+      await registerCandidate(t.author, t.text.slice(0, 180), computeViralScore(t), t.authorFollowers);
+    }
+  }
+
+  const topCandidates = [...candidates.values()].sort((a, b) => b.score - a.score).slice(0, 15);
+  if (!topCandidates.length || !process.env.GEMINI_API_KEY) return [];
+
+  try {
+    const prompt = `Отбери быстрорастущих, ЧАСТО ПОСТЯЩИХ инди-билдеров в X (English-speaking) в нише: build in public, vibe coding, AI tools, micro-SaaS, $0 to $10k MRR.
+Исключаем корпорации, крипто-спам и пустышки. Берем живых ребят с 400–85k подписчиков.
+
+Кандидаты:
+${topCandidates
+  .map(
+    (c, i) =>
+      `${i + 1}. @${c.handle} (подписчиков: ${c.followers || 'неизвестно'}) | bio: "${c.bio.slice(0, 100)}" | пост: "${c.sampleText}"`
+  )
+  .join('\n')}
+
+Верни строго JSON: {"pick": [{"handle": "username_bez_sobaki", "reason": "коротко почему полезен"}]}. Отбери 3–4 лучших аккаунта.`;
+
+    const { text } = await callGeminiWithFallback({
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: { responseMimeType: 'application/json', temperature: 0.2 }
+    });
+
+    const parsed = JSON.parse(text.match(/\{[\s\S]*\}/)?.[0] || text);
+    const picked = Array.isArray(parsed.pick) ? parsed.pick : [];
+
+    const added = [];
+    for (const item of picked.slice(0, 4)) {
+      const clean = String(item.handle || '').replace('@', '').trim();
+      if (!clean || trackedSet.has(clean.toLowerCase())) continue;
+
+      if (state.trackedAccounts.length >= MAX_TRACKED_ACCOUNTS) {
+        const removableIdx = state.trackedAccounts.findIndex(
+          (acc, idx) => idx > 5 && acc.toLowerCase() !== MAIN_ACCOUNT.toLowerCase()
+        );
+        if (removableIdx !== -1) state.trackedAccounts.splice(removableIdx, 1);
+      }
+
+      state.trackedAccounts = ensureMainAccountFirst([...state.trackedAccounts, clean]);
+      state.risingAccounts.push({
+        handle: clean,
+        reason: item.reason || 'Быстрорастущий аккаунт в нише',
+        addedAt: new Date().toISOString()
+      });
+      trackedSet.add(clean.toLowerCase());
+      added.push(clean);
+    }
+
+    if (added.length) {
+      logAgent(`Авторадар добавил аккаунты: ${added.map((a) => `@${a}`).join(', ')}`);
+    }
+    state.lastDiscoveryAt = Date.now();
+    return added;
+  } catch (err) {
+    console.warn('[Discovery error]:', err.message);
+    return [];
+  }
+}
+
+// ==========================================
+// 4. GEMINI: ЖИВОЙ РАЗГОВОРНЫЙ ENGLISH + БЕЗ ИИ-СЛОПА
+// ==========================================
+async function callGeminiWithFallback(payload) {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) throw new Error('Не задан GEMINI_API_KEY в .env');
+
+  const models = [...new Set([DEFAULT_MODEL, FALLBACK_MODEL])];
+  let lastError = null;
+
+  for (const model of models) {
+    try {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(90000)
+      });
+
+      const data = await res.json();
+      if (!res.ok) throw new Error(`${model}: ${data.error?.message || `HTTP ${res.status}`}`);
+
+      const text =
+        data.candidates?.[0]?.content?.parts
+          ?.filter((p) => typeof p.text === 'string')
+          .map((p) => p.text)
+          .join('\n') || '';
+
+      if (text) return { model, text };
+    } catch (err) {
+      lastError = err;
+      console.warn(`[Gemini fallback] ${err.message}`);
+    }
+  }
+
+  throw lastError || new Error('Gemini не ответил');
+}
+
+function buildContextSlices(tweets, myProfile) {
+  const myHandle = `@${MAIN_ACCOUNT.toLowerCase()}`;
+  const sorted = sortTweetsNewestFirst(tweets);
+
+  const myTweets = sorted.filter((t) => t.author.toLowerCase() === myHandle);
+  const marketTweets = sorted.filter((t) => t.author.toLowerCase() !== myHandle);
+
+  const under24 = marketTweets.filter((t) => getAgeHours(t.createdAt) <= 24);
+  const under48 = marketTweets.filter((t) => getAgeHours(t.createdAt) <= 48);
+  const replyPool = (under24.length >= 12 ? under24 : under48.length >= 10 ? under48 : marketTweets).slice(0, 20);
+
+  const formatList = (list, limit = 20) =>
+    list
+      .slice(0, limit)
+      .map((t, i) => {
+        const age = formatAgeLabel(getAgeHours(t.createdAt));
+        const fol = t.authorFollowers ? ` | 👥${t.authorFollowers}` : '';
+        return `${i + 1}) ${t.author} [${age}${fol} | ❤️${t.likes} | 🔁${t.reposts || 0} | 👀${t.views || 0} | 💬${t.replies}]: "${t.text}" — ${t.url}`;
+      })
+      .join('\n\n');
+
+  const hnText = (state.hnTrendsCache || []).length
+    ? state.hnTrendsCache.map((h, i) => `${i + 1}. ${h.title} (${h.points} pts, ${h.comments} comments) — ${h.url}`).join('\n')
+    : 'No fresh HN trends.';
+
+  const profileSummary = myProfile
+    ? `Реальный профиль автора: ${myProfile.name} | подписчиков: ${myProfile.followers} | bio: "${myProfile.bio}"`
+    : 'Реальный профиль автора: build in public с нуля (code & AI, ~200+ followers, $0 MRR, ~1 hour/day, цель $2k->$10k/mo).';
+
+  return {
+    myTweets,
+    replyPool,
+    profileSummary,
+    myFeedText: myTweets.length
+      ? formatList(myTweets, 10)
+      : 'Посты профиля ещё не загрузились — опирайся на bio (lowercase, short punchy lines, $0 MRR, 1 hour a day, building in public).',
+    marketFeedText: formatList(marketTweets, 18),
+    freshReplyFeedText: formatList(replyPool, 20),
+    hnText
+  };
+}
+
+const HUMAN_WRITING_RULES = `КРИТИЧЕСКИЕ ПРАВИЛА ЯЗЫКА И СТИЛЯ (НАРУШЕНИЕ = БРАК):
+1. ЯЗЫК ВЫВОДА (ОБЯЗАТЕЛЬНО!):
+   - ВСЕ готовые посты, ВСЕ хуки, ВСЕ концовки, ВСЕ реплаи (A, B, EN) и ВСЕ питчи ДОЛЖНЫ БЫТЬ СТРОГО НА ЖИВОМ РАЗГОВОРНОМ АНГЛИЙСКОМ (casual conversational native X English).
+   - ДАЖЕ ЕСЛИ идея или переписка присланы по-русски — готовые тексты для X пиши ТОЛЬКО НА АНГЛИЙСКОМ!
+2. КАКОЙ ЭТО АНГЛИЙСКИЙ (ЖИВОЙ, НЕ УЧЕБНИКОВЫЙ И НЕ ИИШНЫЙ):
+   - Как реальный молодой инди-билдер пишет с телефона: разговорные сокращения (don't, didn't, honestly, kinda, lowkey, super, tbh), часто lowercase (маленькие буквы в начале строк как в закрепе автора), короткие рубленые строки с воздухом.
+   - Без сложных книжных слов вроде "leveraging", "paradigm", "infrastructure", "delve", "unlock", "game-changer", "synergy", "landscape", "crucial", "moreover", "furthermore".
+3. РЕАЛЬНАЯ ПОЗИЦИЯ АВТОРА:
+   - Старт с нуля (~209 followers, $0 MRR, пару умерших сайд-проектов, 1 час в день на код и AI, цель выйти на $2k/mo и дальше $10k/mo).
+   - КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО присваивать цифры чужих аккаунтов ($7.9k, 8.8k followers, 8 Grok bots, 30 brand deals).
+   - НИКОГДА не упоминай ники вроде @0xAndrey_ или @Denche2005 в заголовках или текстах постов.
+4. ЖЕСТКИЙ БАН НА МУСОР И ИИ-ШТАМПЫ:
+   - СТРОГО ЗАПРЕЩЕНЫ слова "lol", "haha", "lmao", "rofl" — вообще никогда не вставляй их в реплаи и посты!
+   - Запрещено длинное тире "—" (ставь обычный дефис "-", запятую или точку).
+   - Запрещены markdown-звездочки (**слово**) и хештеги (#buildinpublic и т.п.).
+   - Запрещены ярлыки "Hook:", "Body:", "CTA:", "Вариант 1:".
+   - Запрещены ИИ-фразы: "Spot on", "The era of X is over", "Let's dive in", "Drop your thoughts below", "Couldn't agree more", "Here's why 👇".`;
+
+async function generateMultiBotContent(tweets) {
+  if (!process.env.GEMINI_API_KEY || !tweets.length) return;
+
+  const myProfile = await getProfileInfo(MAIN_ACCOUNT);
+  const { profileSummary, myFeedText, marketFeedText, freshReplyFeedText, hnText, replyPool } =
+    buildContextSlices(tweets, myProfile);
+  const autoReplyCount = Math.min(replyPool.length, 15);
+
+  const prompt = `Ты — персональный контент-движок и growth-редактор в нише build in public, vibe coding, AI tools и micro-SaaS.
+
+${profileSummary}
+
+МОИ ПОСЛЕДНИЕ ПОСТЫ (ЭТАЛОН ЖИВОГО АНГЛИЙСКОГО ГОЛОСА):
+${myFeedText}
+
+СВЕЖАЯ ЛЕНТА ДРУГИХ БИЛДЕРОВ:
+${marketFeedText}
+
+СВЕЖИЕ ЧУЖИЕ ПОСТЫ ДЛЯ РЕПЛАЕВ (${autoReplyCount} шт.):
+${freshReplyFeedText}
+
+СВЕЖИЕ ТЕМЫ С HACKER NEWS:
+${hnText}
+
+${HUMAN_WRITING_RULES}
+
+Верни ответ СТРОГО в JSON:
+{
+  "ready_posts": "4 ПОЛНОСТЬЮ ГОТОВЫХ ПОСТА строго на живом разговорном английском (раздели через ---). Внутри каждого блока ТОЛЬКО сам текст поста без заголовков, сразу копировать в X (lowercase, короткие строки, честный процесс от $0 MRR и 1h/day).",
+  "reply_radar": "Сделай реплаи НА КАЖДЫЙ из ${autoReplyCount} чужих постов (все ${autoReplyCount} штук). Тексты A и B СТРОГО НА ЖИВОМ РАЗГОВОРНОМ АНГЛИЙСКОМ! Ставь --- между каждым постом:\\n1) @[автор] ([возраст]) — [ссылка https://x.com/...]\\nA: [короткий разговорный English реплай]\\nB: [короткий разговорный English реплай/вопрос]\\n---",
+  "researcher": "На русском разбери: 1) Что пробивает охваты в ленте сегодня. 2) 2 свежие темы с X и HN и по 1 готовой английской идее/хуку под каждую.",
+  "hook_lab": "1) РАЗБОР ХУКОВ ДНЯ (коротко по-русски + сами цитаты хуков на EN).\\n---\\n2) 6 ГОТОВЫХ ХУКОВ НА ЖИВОМ РАЗГОВОРНОМ АНГЛИЙСКОМ.\\n---\\n3) 3 ГОТОВЫХ ПОСТА НА ЖИВОМ АНГЛИЙСКОМ (каждый через ---) + 2 английские концовки под реплаи.",
+  "news_radar": "Кратко инфоповоды дня на русском + под каждый 1 готовый короткий твит НА АНГЛИЙСКОМ.",
+  "growth_strategist": "План на русском для роста с 200 до 2k-5k фолловеров сегодня: 1) Какой пост кидать первым, 2) Куда зайти в реплаи, 3) Какую рубрику закрепить.",
+  "analytics_coach": "Короткий разбор последних постов на русском + 2 правки для роста переходов в профиль."
+}`;
+
+  try {
+    const { model, text } = await callGeminiWithFallback({
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: {
+        responseMimeType: 'application/json',
+        temperature: 0.75,
+        maxOutputTokens: 8192
+      }
+    });
+
+    const parsed = JSON.parse(text.match(/\{[\s\S]*\}/)?.[0] || text);
+    const stamp = `${new Date().toLocaleTimeString()} • ${model}`;
+
+    state.autoDraftsCache['post-studio'] = parsed.ready_posts || '';
+    state.autoDraftsCache['researcher'] = `[RESEARCHER • ${stamp}]\n\n${parsed.researcher || ''}\n\n---\n\n${parsed.ready_posts || ''}`;
+    state.autoDraftsCache['hook-lab'] = `[HOOK LAB • ${stamp}]\n\n${parsed.hook_lab || ''}`;
+    state.autoDraftsCache['reply-radar'] = `[REPLY RADAR • ${stamp}]\n\n${parsed.reply_radar || ''}`;
+    state.autoDraftsCache['news-radar'] = `[NEWS RADAR • ${stamp}]\n\n${parsed.news_radar || ''}`;
+    state.autoDraftsCache['analytics-coach'] = `[ANALYTICS COACH • ${stamp}]\n\n${parsed.analytics_coach || ''}`;
+    state.autoDraftsCache['growth-strategist'] = `[X GROWTH STRATEGIST • ${stamp}]\n\n${parsed.growth_strategist || ''}`;
+    state.autoDraftsCache['x-growth-strategist'] = state.autoDraftsCache['growth-strategist'];
+    state.autoDraftsCache['grok'] = `[ODIN CORE • ${stamp}]\n\n${parsed.ready_posts || ''}\n\n---\n\nПЛАН НА СЕГОДНЯ:\n\n${parsed.growth_strategist || ''}`;
+    state.autoDraftsCache['grok-core'] = state.autoDraftsCache['grok'];
+
+    logAgent(`Посты, хуки и реплаи (${autoReplyCount} шт.) обновлены (${model})`);
+  } catch (err) {
+    console.error('[Ошибка Gemini MultiBot]:', err.message);
+    logAgent(`Ошибка генерации: ${err.message}`);
+  }
+}
+
+// ==========================================
+// 5. СКАНЕР И РАСПИСАНИЕ
+// ==========================================
+async function fetchTweetsFromProvider(forceAnalyze = false) {
+  if (isScanning) return;
+  isScanning = true;
+  console.log('[ODIN] Сканирую ленту X...');
+
+  try {
+    state.trackedAccounts = ensureMainAccountFirst(state.trackedAccounts);
+    const collected = [];
+
+    const batchSize = 4;
+    for (let i = 0; i < state.trackedAccounts.length; i += batchSize) {
+      const batch = state.trackedAccounts.slice(i, i + batchSize);
+      const results = await Promise.allSettled(
+        batch.map(async (username) => {
+          const { source, tweets } = await fetchUserTweets(username);
+          console.log(`[OK @${username} via ${source}] Постов: ${tweets.length}`);
+          return tweets;
+        })
+      );
+      for (const r of results) {
+        if (r.status === 'fulfilled') collected.push(...r.value);
+      }
+      if (i + batchSize < state.trackedAccounts.length) {
+        await new Promise((r) => setTimeout(r, 350));
+      }
+    }
+
+    const hn = await fetchHackerNewsTopics();
+    if (hn.length) state.hnTrendsCache = hn;
+
+    const discoverInterval = state.trackedAccounts.length < 12 ? 5 * 60 * 1000 : 45 * 60 * 1000;
+    if (AUTO_DISCOVER_ACCOUNTS && Date.now() - (state.lastDiscoveryAt || 0) > discoverInterval) {
+      const newlyAdded = await discoverRisingAccounts(collected);
+      if (newlyAdded.length) {
+        const extra = await Promise.allSettled(
+          newlyAdded.map(async (newAcc) => {
+            const { source, tweets } = await fetchUserTweets(newAcc);
+            console.log(`[NEW @${newAcc} via ${source}] Постов: ${tweets.length}`);
+            return tweets;
+          })
+        );
+        for (const r of extra) {
+          if (r.status === 'fulfilled') collected.push(...r.value);
+        }
+      }
+    }
+
+    const seenSet = new Set(state.seenIds);
+    const freshTweets = collected.filter((t) => !seenSet.has(t.id));
+
+    if (collected.length > 0) {
+      const uniq = new Map();
+      for (const old of state.latestTweetsCache) {
+        if (getAgeHours(old.createdAt) <= 72) uniq.set(old.id, old);
+      }
+      for (const t of collected) uniq.set(t.id, t);
+      state.latestTweetsCache = sortTweetsNewestFirst([...uniq.values()]).slice(0, 120);
+      state.seenIds.push(...freshTweets.map((t) => t.id));
+    }
+
+    const shouldAnalyze = forceAnalyze || freshTweets.length > 0;
+    if (shouldAnalyze && state.latestTweetsCache.length > 0) {
+      await generateMultiBotContent(state.latestTweetsCache);
+    }
+
+    await saveState();
+  } finally {
+    isScanning = false;
+  }
+}
+
+cron.schedule(AUTONOMOUS_AGENT ? '*/10 * * * *' : '*/30 * * * *', () => fetchTweetsFromProvider(false));
+
+// ==========================================
+// 6. УМНЫЕ ПРОМПТЫ ДЛЯ ВСЕХ БОТОВ (/api/run-bot)
+// ==========================================
+async function buildPerBotPrompt(botId = '', systemPrompt = '', input = '') {
+  const myProfile = await getProfileInfo(MAIN_ACCOUNT);
+  const { myTweets, profileSummary, myFeedText, marketFeedText, freshReplyFeedText, hnText, replyPool } =
+    buildContextSlices(state.latestTweetsCache || [], myProfile);
+
+  const sp = systemPrompt.toLowerCase();
+  const inp = input.trim();
+
+  // АГЕНТ ПЕРЕПИСКИ / СКРИНШОТОВ
+  if (botId === 'dialog-helper' || /диалог|скрин|ветк/i.test(sp)) {
+    return `Ты — Dialog Helper, личный ассистент автора для живых ответов в ветках и переписках X.
+Тебе прислали скриншот(ы) переписки из X и/или скопированный текст (включая то, что автор уже отвечал и что ему ответили).
+
+${profileSummary}
+
+ОБЫЧНЫЙ ГОЛОС АВТОРА В X:
+${myFeedText}
+
+ТЕКСТ / КОММЕНТАРИЙ ОТ ПОЛЬЗОВАТЕЛЯ:
+${inp || 'Пользователь прикрепил скриншот(ы) переписки — внимательно прочитай весь диалог на изображении.'}
+
+${HUMAN_WRITING_RULES}
+
+ТВОЯ ЗАДАЧА:
+1. Внимательно прочитай переписку со скриншота и/или из текста. Пойми, кто последний написал сообщение и что именно он имел в виду (учитывай контекст предыдущих реплик автора).
+2. Выдай ответ СТРОГО в этом формате (разделяй блоки через ---):
+
+Что написали (перевод и суть)
+Кратко и понятно переведи на русский последнее сообщение собеседника (и контекст ветки в 1–2 строчках).
+---
+Вариант 1 — Живой и по делу (продолжить контакт)
+EN: [1–2 коротких разговорных предложения на английском, без lol и haha]
+RU: [точный перевод варианта 1 на русский]
+---
+Вариант 2 — Личный опыт / мягкий вопрос (вытянуть на ответ)
+EN: [1–2 коротких предложения на разговорном английском с вопросом или опытом]
+RU: [точный перевод варианта 2 на русский]
+---
+Вариант 3 — Короткий острый панч
+EN: [1 короткое цепляющее предложение на разговорном английском]
+RU: [точный перевод варианта 3 на русский]`;
+  }
+
+  // POST STUDIO (свои посты)
+  if (botId === 'post-studio' || /post studio|свои посты/i.test(sp)) {
+    return `Ты — Post Studio, личный гострайтер автора для X.
+Преврати сырую заметку, мысль или черновик автора в 4 ГОТОВЫХ ПОСТА СТРОГО НА ЖИВОМ РАЗГОВОРНОМ АНГЛИЙСКОМ (lowercase, короткие строки, честный процесс от $0 MRR / 1 час в день).
+
+${profileSummary}
+
+МОИ ПОСЛЕДНИЕ ПОСТЫ:
+${myFeedText}
+
+СВЕЖИЙ КОНТЕКСТ НИШИ:
+${marketFeedText}
+
+СЫРАЯ МЫСЛЬ / ЧЕРНОВИК / ФОРМАТ АВТОРА:
+${inp}
+
+${HUMAN_WRITING_RULES}
+
+СДЕЛАЙ 4 ВАРИАНТА ОДНОГО ПОСТА (разделяй строго через ---; внутри блока ТОЛЬКО чистый английский текст поста, БЕЗ слов "Вариант 1:", БЕЗ ** и БЕЗ хештегов!):
+1-й блок: максимально живой lowercase (до 240 символов).
+---
+2-й блок: с более сильной первой строкой, короткие абзацы.
+---
+3-й блок: структурированный (через > или ->, удобно для закладок).
+---
+4-й блок: ультра-короткий панч или вопрос (до 160 символов).`;
+  }
+
+  // REPLY RADAR
+  if (botId === 'reply-radar' || /reply|репла|ранних/i.test(sp) || /Ссылка:\s*https:\/\/x\.com/i.test(inp)) {
+    const targetCount = Math.min(Math.max(replyPool.length, 15), 20);
+    return `Ты — Reply Radar.
+Сделай готовые живые реплаи СТРОГО НА ЖИВОМ РАЗГОВОРНОМ АНГЛИЙСКОМ НА КАЖДЫЙ из ${targetCount} самых свежих ЧУЖИХ постов.
+
+${profileSummary}
+
+МОЙ ЖИВОЙ АНГЛИЙСКИЙ ГОЛОС:
+${myFeedText}
+
+СВЕЖИЕ ЧУЖИЕ ПОСТЫ (${replyPool.length} шт., отсортированы от самых свежих):
+${freshReplyFeedText}
+
+${HUMAN_WRITING_RULES}
+
+СТРОГИЙ ФОРМАТ ВЫВОДА (обязательно ставь --- между каждым постом, A и B строго на разговорном английском, без lol и haha!):
+1) @[автор] ([возраст]) — [ссылка https://x.com/...]
+A: [casual conversational English reply from builder perspective]
+B: [casual conversational English reply or sharp question]
+---`;
+  }
+
+  // HOOK LAB
+  if (botId === 'hook-lab' || /хук|hook|сырую идею/i.test(sp)) {
+    return `Ты — Hook Lab. Преврати идею в сильные английские первые строки и готовые посты на живом разговорном английском.
+
+${profileSummary}
+
+МОИ ПОСЛЕДНИЕ ПОСТЫ:
+${myFeedText}
+
+СВЕЖАЯ ЛЕНТА В НИШЕ:
+${marketFeedText}
+
+ТРЕНДЫ HACKER NEWS:
+${hnText}
+
+ИДЕЯ / ЗАПРОС:
+${inp}
+
+${HUMAN_WRITING_RULES}
+
+СТРУКТУРА (блоки разделяй через ---):
+1. ЧТО СЕЙЧАС ПРОБИВАЕТ ЛЕНТУ (короткий разбор по-русски + 2–3 реальные цитаты хуков на EN).
+---
+2. 6 ХУКОВ НА ЖИВОМ АНГЛИЙСКОМ (100% English).
+---
+3. [только чистый английский текст поста 1]
+---
+4. [только чистый английский текст поста 2]
+---
+5. [только чистый английский текст поста 3]`;
+  }
+
+  // ANALYTICS COACH
+  if (botId === 'analytics-coach' || /analytics|метрик|вечерний разбор/i.test(sp)) {
+    const isPlaceholder = /вставь сюда метрики|разбери статистику/i.test(inp);
+    return `Ты — Analytics Coach. Разбираешь статистику по-русски, а готовый пост на замену даешь на живом разговорном английском.
+
+${profileSummary}
+
+МОИ ПОСЛЕДНИЕ ПОСТЫ:
+${myFeedText}
+
+КОНТЕКСТ РЫНКА:
+${marketFeedText}
+
+${isPlaceholder ? '' : `ДОПОЛНИТЕЛЬНЫЕ ДАННЫЕ:\n${inp}`}
+
+${HUMAN_WRITING_RULES}
+
+ВЫДАЙ (разделяй через ---):
+1. ЛИДЕР И АУТСАЙДЕР (на русском, с цифрами).
+---
+2. ПОЧЕМУ ТАК ВЫШЛО: 3 причины (на русском).
+---
+3. ЧТО ДЕЛАТЬ ЗАВТРА (на русском) + 1 ГОТОВЫЙ ПОСТ НА АНГЛИЙСКОМ.`;
+  }
+
+  // POST-MORTEM
+  if (botId === 'post-mortem' || /post-mortem|провалившегося|вирусного|разложи пост/i.test(sp)) {
+    const isPlaceholder = /вставь текст конкретного поста|запусти без текста/i.test(inp);
+    const sampleFallback = myTweets.length
+      ? `ВОЗЬМИ МОЙ САМЫЙ СИЛЬНЫЙ И САМЫЙ СЛАБЫЙ ПОСТ ИЗ ЭТИХ:\n${myFeedText}`
+      : marketFeedText;
+
+    return `Ты — Post-Mortem. Разбор делаешь по-русски, а 2 переписанных варианта поста — СТРОГО НА ЖИВОМ РАЗГОВОРНОМ АНГЛИЙСКОМ.
+
+${profileSummary}
+
+МОЙ СТИЛЬ:
+${myFeedText}
+
+${isPlaceholder ? sampleFallback : `ПОСТ НА РАЗБОР:\n${inp}`}
+
+${HUMAN_WRITING_RULES}
+
+ВЫДАЙ (разделяй через ---):
+1. АНАТОМИЯ + ГЛАВНАЯ ОШИБКА / УСИЛИТЕЛЬ (на русском).
+---
+2. [только чистый переписанный пост 1 на casual English]
+---
+3. [только чистый переписанный пост 2 на casual English]`;
+  }
+
+  // SPONSORSHIP HUNTER
+  if (botId === 'sponsorship-hunter' || /sponsorship|бренд|питчи/i.test(sp)) {
+    const isPlaceholder = /\[название и что делают\]|подбери 3 актуальных/i.test(inp);
+    return `Ты — Sponsorship Hunter. Пишешь короткие живые питчи на разговорном английском для AI/SaaS продуктов (без преувеличения цифр).
+
+${profileSummary}
+
+МОИ ПОСЛЕДНИЕ ПОСТЫ:
+${myFeedText}
+
+ТРЕНДОВЫЕ ПРОДУКТЫ В ЛЕНТЕ:
+${marketFeedText}
+${hnText}
+
+${isPlaceholder ? 'Выбери 3 актуальных AI/dev/SaaS продукта из ленты выше и напиши под каждый короткий питч.' : `ВВОДНЫЕ:\n${inp}`}
+
+${HUMAN_WRITING_RULES}
+
+Разделяй питчи через ---. Все питчи 100% на живом разговорном английском, 4–6 строк.`;
+  }
+
+  // INVOICE CHASER
+  if (botId === 'invoice-chaser' || /invoice|инвойс|оплат/i.test(sp)) {
+    return `Ты — Invoice Chaser. Напиши 3 коротких письма/DM об оплате на живом деловом английском (раздели через ---): Soft nudge / Clear follow-up / Final notice.
+
+ВВОДНЫЕ:
+${inp}
+
+${HUMAN_WRITING_RULES}`;
+  }
+
+  // ОСТАЛЬНЫЕ
+  return `${systemPrompt}
+
+${profileSummary}
+
+МОИ ПОСЛЕДНИЕ ПОСТЫ (эталон английского голоса):
+${myFeedText}
+
+СВЕЖАЯ ЛЕНТА В НИШЕ:
+${marketFeedText}
+
+СВЕЖИЕ ТЕМЫ С HACKER NEWS:
+${hnText}
+
+${HUMAN_WRITING_RULES}
+
+ПОМНИ: все готовые посты, хуки и реплаи пиши СТРОГО НА ЖИВОМ РАЗГОВОРНОМ АНГЛИЙСКОМ! Разделяй готовые посты/блоки через ---.
+
+ЗАДАЧА:
+${inp}`;
+}
+
+app.post('/api/run-bot', async (req, res) => {
+  try {
+    const { botId = '', systemPrompt = '', input = '', images = [] } = req.body || {};
+    const finalPrompt = await buildPerBotPrompt(botId, systemPrompt, input);
+
+    const parts = [{ text: finalPrompt }];
+    if (Array.isArray(images)) {
+      for (const img of images.slice(0, 4)) {
+        if (img?.data && img?.mimeType) {
+          parts.push({
+            inlineData: {
+              mimeType: img.mimeType,
+              data: img.data
+            }
+          });
+        }
+      }
+    }
+
+    const { model, text } = await callGeminiWithFallback({
+      contents: [{ role: 'user', parts }],
+      generationConfig: { temperature: 0.75, maxOutputTokens: 8192 }
+    });
+    res.json({ status: 'ok', model, text });
+  } catch (err) {
+    res.status(500).json({ status: 'error', error: err.message });
+  }
+});
+
+// ==========================================
+// 7. ПЕРЕВОДЧИК
+// ==========================================
+app.post('/api/translate', async (req, res) => {
+  try {
+    const { target = 'ru', blocks = [], text = '' } = req.body || {};
+
+    if (target === 'ru' && Array.isArray(blocks) && blocks.length > 0) {
+      const prompt = `Переведи каждый блок из массива ниже на живой, понятный русский язык, чтобы автор сразу понял смысл всех постов, хуков и реплаев (A и B).
+Если блок уже по-русски — оставь или слегка проясни.
+Верни СТРОГО JSON вида {"translations": ["перевод 0", "перевод 1", ...]} ровно с тем же количеством элементов (${blocks.length}).
+
+МАССИВ БЛОКОВ:
+${JSON.stringify(blocks)}`;
+
+      const { text: raw } = await callGeminiWithFallback({
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig: { responseMimeType: 'application/json', temperature: 0.2, maxOutputTokens: 8192 }
+      });
+
+      const parsed = JSON.parse(raw.match(/\{[\s\S]*\}/)?.[0] || raw);
+      const list = Array.isArray(parsed.translations) ? parsed.translations : [];
+      const aligned = blocks.map((_, idx) => String(list[idx] || '').trim());
+      return res.json({ status: 'ok', translations: aligned });
+    }
+
+    if (target === 'en_x') {
+      const prompt = `Ты — редактор живого разговорного английского для X (Twitter).
+Переведи мысль пользователя ниже на естественный, живой, разговорный английский (как пишет молодой инди-билдер в build-in-public: простые слова, сокращения типа don't/honestly/kinda, без официоза, без ИИ-штампов, без lol/haha, без длинных тире "—" и без хештегов).
+
+Дай 2 готовых варианта (раздели через ---):
+1) Casual (живой разговорный в lowercase, как личный пост)
+2) Punchy (короче и острее для максимальных охватов)
+
+ТЕКСТ ПОЛЬЗОВАТЕЛЯ:
+${text}`;
+
+      const { text: translated } = await callGeminiWithFallback({
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig: { temperature: 0.65, maxOutputTokens: 2048 }
+      });
+      return res.json({ status: 'ok', text: translated });
+    }
+
+    const prompt = `Переведи этот текст/пост из X на естественный русский язык, точно передав смысл и инди/tech сленг (MRR, shipped, cooked и т.д.):
+
+${text}`;
+
+    const { text: translated } = await callGeminiWithFallback({
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: { temperature: 0.2, maxOutputTokens: 2048 }
+    });
+    return res.json({ status: 'ok', text: translated });
+  } catch (err) {
+    res.status(500).json({ status: 'error', error: err.message });
+  }
+});
+
+// ==========================================
+// 8. ОСТАЛЬНЫЕ HTTP РОУТЫ
+// ==========================================
+app.post('/api/scan-now', async (req, res) => {
+  await fetchTweetsFromProvider(true);
+  res.json({
+    status: 'ok',
+    accounts: state.trackedAccounts,
+    risingAccounts: state.risingAccounts,
+    tweets: state.latestTweetsCache,
+    drafts: state.autoDraftsCache
+  });
+});
+
+app.post('/api/discover-now', async (req, res) => {
+  const added = await discoverRisingAccounts(state.latestTweetsCache);
+  await saveState();
+  res.json({
+    status: 'ok',
+    added,
+    accounts: state.trackedAccounts,
+    risingAccounts: state.risingAccounts
+  });
+});
+
+app.get('/api/tweets', (req, res) => {
+  res.json({
+    accounts: state.trackedAccounts,
+    risingAccounts: state.risingAccounts,
+    tweets: sortTweetsNewestFirst(state.latestTweetsCache),
+    drafts: state.autoDraftsCache,
+    logs: state.agentLogs
+  });
+});
+
+app.post('/api/accounts', async (req, res) => {
+  const { accounts } = req.body;
+  if (Array.isArray(accounts)) {
+    state.trackedAccounts = ensureMainAccountFirst(accounts);
+    await saveState();
+  }
+  res.json({ status: 'updated', accounts: state.trackedAccounts });
+});
+
+await loadState();
+app.listen(3001, () => {
+  console.log(`ODIN Radar запущен на http://localhost:3001 | Профиль: @${MAIN_ACCOUNT}`);
+  fetchTweetsFromProvider(true);
+});
