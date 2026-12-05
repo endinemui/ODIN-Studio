@@ -162,13 +162,13 @@ const GEMINI_MODELS = ['gemini-3.6-flash', 'gemini-3.5-flash-lite'];
 function splitTextIntoBlocks(text = '') {
   let rawBlocks = text
     .split(/\n\s*---+\s*\n/)
-    .map((b) => b.trim())
+    .map((b) => b.replace(/^(?:---+\s*\n?)+|(?:\n?\s*---+)+$/g, '').trim())
     .filter(Boolean);
 
   if (rawBlocks.length <= 1 && /\n\d+\)\s+@/.test(text)) {
     rawBlocks = text
       .split(/\n(?=\d+\)\s+@)/)
-      .map((b) => b.trim())
+      .map((b) => b.replace(/^(?:---+\s*\n?)+|(?:\n?\s*---+)+$/g, '').trim())
       .filter((b) => b && !/^\[.+\]$/.test(b));
   }
 
@@ -946,8 +946,13 @@ export default function OdinStudioApp() {
                 radarTweets={radar.radarTweets}
                 trackedList={radar.trackedList}
                 setTrackedList={radar.setTrackedList}
+                candidates={radar.candidates}
                 isScanning={radar.isScanning}
+                isDiscovering={radar.isDiscovering}
                 triggerScanNow={radar.triggerScanNow}
+                triggerDiscoverNow={radar.triggerDiscoverNow}
+                acceptCandidate={radar.acceptCandidate}
+                dismissCandidate={radar.dismissCandidate}
                 updateTrackedAccounts={radar.updateTrackedAccounts}
                 injectTweetsToBot={radar.injectTweetsToBot}
               />
