@@ -1,7 +1,61 @@
 @import "tailwindcss";
 
-:root {
+:root,
+[data-theme="travertine"] {
+  color-scheme: light;
+  --bg-canvas: #f3efe7;
+  --bg-surface: #faf7f2;
+  --bg-subtle: #eae4d8;
+  --bg-elevated: #ffffff;
+  --border: #ddd5c7;
+  --border-strong: #c5bbb0;
+  --text-primary: #1e1b18;
+  --text-secondary: #4d473f;
+  --text-muted: #7c7469;
+  --accent: #b35434;
+  --accent-hover: #994326;
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(179, 84, 52, 0.12);
+  --ok: #3f6a4e;
+  --ok-soft: rgba(63, 106, 78, 0.12);
+}
+
+[data-theme="espresso"] {
   color-scheme: dark;
+  --bg-canvas: #151311;
+  --bg-surface: #1d1a17;
+  --bg-subtle: #25211d;
+  --bg-elevated: #2c2722;
+  --border: #363029;
+  --border-strong: #4d453b;
+  --text-primary: #f2ede4;
+  --text-secondary: #c8c0b4;
+  --text-muted: #8c8377;
+  --accent: #c79a5b;
+  --accent-hover: #d6ab6e;
+  --accent-fg: #151311;
+  --accent-soft: rgba(199, 154, 91, 0.16);
+  --ok: #6e9e7a;
+  --ok-soft: rgba(110, 158, 122, 0.15);
+}
+
+[data-theme="sage"] {
+  color-scheme: light;
+  --bg-canvas: #ecefea;
+  --bg-surface: #f7f9f6;
+  --bg-subtle: #e1e6df;
+  --bg-elevated: #ffffff;
+  --border: #cfd6cc;
+  --border-strong: #b4bfb0;
+  --text-primary: #19201b;
+  --text-secondary: #414b44;
+  --text-muted: #6c776f;
+  --accent: #3c6350;
+  --accent-hover: #2f5040;
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(60, 99, 80, 0.12);
+  --ok: #3c6350;
+  --ok-soft: rgba(60, 99, 80, 0.12);
 }
 
 html,
@@ -10,37 +64,160 @@ body,
   height: 100%;
   margin: 0;
   padding: 0;
-  background-color: #020617;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: 'Manrope', -apple-system, BlinkMacSystemFont, sans-serif;
+  transition: background-color 0.2s ease, color 0.2s ease;
 }
 
-/* Красивая прокрутка для Chrome / Edge / Safari */
+.font-editorial {
+  font-family: 'Cormorant Garamond', Georgia, serif;
+}
+
+.font-mono-clean {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Интерактивные кнопки и чипы */
+.odin-btn {
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.08s ease;
+}
+
+.odin-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.odin-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.odin-btn-primary {
+  background-color: var(--accent);
+  border: 1px solid var(--accent);
+  color: var(--accent-fg);
+}
+
+.odin-btn-primary:hover:not(:disabled) {
+  background-color: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+.odin-btn-secondary {
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border);
+  color: var(--text-primary);
+}
+
+.odin-btn-secondary:hover:not(:disabled) {
+  background-color: var(--bg-elevated);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.odin-chip {
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.odin-chip:hover {
+  border-color: var(--accent);
+  color: var(--text-primary);
+  background-color: var(--bg-elevated);
+}
+
+.odin-chip:active {
+  transform: scale(0.97);
+}
+
+.odin-chip-active {
+  background-color: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+  font-weight: 600;
+}
+
+.odin-chip-active:hover {
+  background-color: var(--accent-hover);
+  color: var(--accent-fg);
+}
+
+/* Тонкий скроллбар */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: rgba(15, 23, 42, 0.45);
-  border-radius: 999px;
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: linear-gradient(180deg, rgba(34, 211, 238, 0.45), rgba(16, 185, 129, 0.45));
+  background: var(--border-strong);
   border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: linear-gradient(180deg, rgba(34, 211, 238, 0.85), rgba(16, 185, 129, 0.85));
+  background: var(--text-muted);
 }
 
-/* Фоллбек только для Firefox */
 @supports not selector(::-webkit-scrollbar) {
   * {
     scrollbar-width: thin;
-    scrollbar-color: rgba(34, 211, 238, 0.45) rgba(15, 23, 42, 0.45);
+    scrollbar-color: var(--border-strong) transparent;
   }
 }
 
-pre, textarea, .overflow-y-auto {
+textarea,
+.overflow-y-auto {
   scroll-behavior: smooth;
+}
+
+/* Гармонизация RadarControlPanel */
+.odin-radar-host > div {
+  background-color: var(--bg-subtle) !important;
+  border-color: var(--border) !important;
+  border-radius: 10px !important;
+}
+
+.odin-radar-host input,
+.odin-radar-host select {
+  background-color: var(--bg-surface) !important;
+  border-color: var(--border) !important;
+  color: var(--text-primary) !important;
+}
+
+.odin-radar-host button {
+  background-color: var(--bg-surface) !important;
+  border-color: var(--border-strong) !important;
+  color: var(--text-primary) !important;
+  background-image: none !important;
+  box-shadow: none !important;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.odin-radar-host button:hover:not(:disabled) {
+  background-color: var(--accent-soft) !important;
+  border-color: var(--accent) !important;
+  color: var(--accent) !important;
+}
+
+.odin-radar-host button:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.odin-radar-host span,
+.odin-radar-host p,
+.odin-radar-host div {
+  color: var(--text-secondary);
+}
+
+.odin-radar-host a {
+  color: var(--accent) !important;
 }

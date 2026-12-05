@@ -944,8 +944,11 @@ async function fetchTweetsFromProvider(forceAnalyze = false) {
     }
 
     const shouldAnalyze = forceAnalyze || freshTweets.length > 0;
+    // Замени строчку await generateMultiBotContent(state.latestTweetsCache); на:
     if (shouldAnalyze && state.latestTweetsCache.length > 0) {
-      await generateMultiBotContent(state.latestTweetsCache);
+      generateMultiBotContent(state.latestTweetsCache)
+        .then(() => saveState())
+        .catch((e) => console.error('[BG AI]:', e.message));
     }
 
     await saveState();
@@ -1147,31 +1150,89 @@ RU: [точный перевод варианта 3 на русский]`;
   }
 
   // POST STUDIO (свои посты)
-  if (botId === 'post-studio' || /post studio|свои посты/i.test(sp)) {
-    return `Ты — Post Studio, личный гострайтер автора для X.
-Преврати сырую заметку, мысль или черновик автора в 4 ГОТОВЫХ ПОСТА СТРОГО НА ЖИВОМ РАЗГОВОРНОМ АНГЛИЙСКОМ (lowercase, короткие строки, честный процесс от $0 MRR / 1 час в день).
+ if (botId === 'post-studio' || /post studio|свои посты/i.test(sp)) {
+    const now = Date.now();
+    const hotTweets = [...(state.latestTweetsCache || [])]
+      .filter((t) => {
+        const ts = t.createdAt ? Date.parse(t.createdAt) : 0;
+        const ageH = ts ? (now - ts) / 3600000 : 999;
+        return ageH <= 72 && ((t.likes || 0) >= 5 || (t.replies || 0) >= 3);
+      })
+      .sort(
+        (a, b) =>
+          (b.likes || 0) * 2 + (b.replies || 0) * 5 + (b.reposts || 0) * 4 -
+          ((a.likes || 0) * 2 + (a.replies || 0) * 5 + (a.reposts || 0) * 4)
+      )
+      .slice(0, 12);
 
-${profileSummary}
+    const hotFeed = (hotTweets.length ? hotTweets : (state.latestTweetsCache || []).slice(0, 12))
+      .map((t, i) => `${i + 1}) ${t.author} [❤️${t.likes || 0} | 💬${t.replies || 0}]: "${t.text}" — ${t.url}`)
+      .join('\n\n');
 
-МОИ ПОСЛЕДНИЕ ПОСТЫ:
-${myFeedText}
+    const isMatrix = /сетка 2x2|2x2|матриц/i.test(inp);
+    const isTrends = /взлетевших тем|идеи из трендов|анализ взлетевших/i.test(inp);
 
-СВЕЖИЙ КОНТЕКСТ НИШИ:
-${marketFeedText}
+    if (isMatrix) {
+      return `Ты — вирусный контент-дизайнер для X. Придумай 2 актуальные 2x2 матрицы (как "Fast money vs slow money on X") по взлетевшим темам ниже (AI тулзы, vibe coding, indie SaaS, рост на X).
 
-СЫРАЯ МЫСЛЬ / ЧЕРНОВИК / ФОРМАТ АВТОРА:
+ВЗЛЕТЕВШИЕ ПОСТЫ В НИШЕ:
+${hotFeed}
+
+ТРЕНДЫ HACKER NEWS:
+${hnText}
+
+ЗАПРОС: ${inp}
+
+${HUMAN_WRITING_RULES}
+
+Верни 2 блока через ---. В КАЖДОМ блоке строго 2 строки (TWEET: и MATRIX_JSON: в одну строку валидного JSON, по 2 коротких пункта в каждый квадрант):
+TWEET: [короткая 1-строчная зацепка/вопрос на живом English]
+MATRIX_JSON: {"title":"Заголовок сетки на English (3-5 слов)","topLabel":"↑ Верхняя ось","bottomLabel":"↓ Нижняя ось","leftLabel":"← Левая ось","rightLabel":"Правая ось →","quadrants":{"topLeft":[{"title":"Коротко","sub":"пояснение 3-4 слова"},{"title":"Коротко","sub":"пояснение"}],"topRight":[{"title":"Коротко","sub":"пояснение"},{"title":"Коротко","sub":"пояснение"}],"bottomLeft":[{"title":"Коротко","sub":"пояснение"},{"title":"Коротко","sub":"пояснение"}],"bottomRight":[{"title":"Коротко","sub":"пояснение"},{"title":"Коротко","sub":"пояснение"}]}}
+---`;
+    }
+
+    if (isTrends) {
+      return `Ты — главный редактор X. Проанализируй, какие темы и форматы прямо сейчас ВЗЛЕТЕЛИ в нише, и дай 4 СОВЕРШЕННО РАЗНЫХ поста на живом разговорном English (КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО снова писать про "1 hour a day" и "broken parser"!).
+
+ВЗЛЕТЕВШИЕ ПОСТЫ В ЛЕНТЕ (по лайкам и реплаям):
+${hotFeed}
+
+СВЕЖИЕ ТЕМЫ HN:
+${hnText}
+
+${HUMAN_WRITING_RULES}
+
+СДЕЛАЙ 5 БЛОКОВ СТРОГО ЧЕРЕЗ ---:
+1) РАЗБОР ВЗЛЕТЕВШИХ ТЕМ (на русском, кратко): выдели 3 поста/механики из ленты выше, которые сейчас собирают больше всего реплаев и лайков (почему сработали: сетка 2x2, вопрос, список, свежий инструмент).
+---
+2) ПОСТ 1 — Вопрос на 40+ реплаев по горячей теме из ленты (1–2 строки на живом English, без заголовков).
+---
+3) ПОСТ 2 — Виральная сетка 2x2 на актуальную тему (строго 2 строки: TWEET: ... и MATRIX_JSON: {...} с 2 пунктами в каждый квадрант).
+---
+4) ПОСТ 3 — Практический инсайт / мини-разбор свежей тулзы или тренда с HN/X (через > или ->, на живом English).
+---
+5) ПОСТ 4 — Острый контрарный тейк по рынку AI / SaaS (на живом English, без повтора старых историй).`;
+    }
+
+    return `Ты — Post Studio. Преврати конкретную мысль/формат пользователя в 4 РАЗНЫХ поста на живом разговорном English.
+ВАЖНО: опирайся ИМЕННО на текст пользователя (не выдумывай снова "1 hour" или "broken parser", если пользователь об этом не написал!).
+
+ВЗЛЕТЕВШИЕ ТЕМЫ В НИШЕ (для свежести углов):
+${hotFeed}
+
+ТЕКСТ И ФОРМАТ ПОЛЬЗОВАТЕЛЯ:
 ${inp}
 
 ${HUMAN_WRITING_RULES}
 
-СДЕЛАЙ 4 ВАРИАНТА ОДНОГО ПОСТА (разделяй строго через ---; внутри блока ТОЛЬКО чистый английский текст поста, БЕЗ слов "Вариант 1:", БЕЗ ** и БЕЗ хештегов!):
-1-й блок: максимально живой lowercase (до 240 символов).
+СДЕЛАЙ 4 РАЗНЫХ ВАРИАНТА через --- (внутри блока ТОЛЬКО чистый английский текст поста, без заголовков!):
+1) Разговорный короткий (lowercase, <220 симв)
 ---
-2-й блок: с более сильной первой строкой, короткие абзацы.
+2) С цепляющим первым предложением
 ---
-3-й блок: структурированный (через > или ->, удобно для закладок).
+3) Через > или -> для закладок
 ---
-4-й блок: ультра-короткий панч или вопрос (до 160 символов).`;
+4) Короткий вопрос/провокация на комменты (<160 симв).`;
   }
 
   // HOOK LAB
@@ -1310,15 +1371,85 @@ ${HUMAN_WRITING_RULES}
 ${inp}`;
 }
 
+async function runReplyRadarInChunks(input = '') {
+  const callAi = typeof callGeminiWithFallback === 'function' ? callGeminiWithFallback : callGemini;
+  const ageStr = (d) => {
+    const ts = d ? Date.parse(d) || 0 : 0;
+    const h = ts ? Math.max(0, (Date.now() - ts) / 3600000) : 999;
+    return h >= 900 ? 'recent' : h < 1 ? `${Math.max(1, Math.round(h * 60))}m ago` : h < 48 ? `${Math.round(h)}h ago` : `${Math.round(h / 24)}d ago`;
+  };
+
+  // Берем посты из окна ввода (до 60 штук за запуск) или из кэша
+  let items = input
+    .split(/\n(?=\d+\)\s+@)/)
+    .map((s) => s.trim())
+    .filter((s) => /^\d+\)\s+@/.test(s) && /\/status\/\d+/.test(s))
+    .slice(0, 60);
+
+  if (!items.length) {
+    items = (state.latestTweetsCache || []).slice(0, 40).map((t, i) =>
+      `${i + 1}) ${t.author} [${ageStr(t.createdAt)} | ❤️${t.likes || 0}]: "${t.text}"\nСсылка: ${t.url}`
+    );
+  }
+  if (!items.length) return 'Нет постов в кэше. Нажми «Обновить ленту».';
+
+  const myVoice = (state.myTweetsCache || []).slice(0, 4).map((t) => `- "${t.text}"`).join('\n') ||
+    '- "$0 mrr. 209 followers. building with code & ai 1h a day in public."';
+
+  // Режем по 12 постов, чтобы Gemini никогда не терял ссылки и A/B
+  const chunks = [];
+  for (let i = 0; i < items.length; i += 12) chunks.push(items.slice(i, i + 12));
+
+  const results = [];
+  for (let i = 0; i < chunks.length; i += 2) {
+    const wave = chunks.slice(i, i + 2);
+    const waveOut = await Promise.all(
+      wave.map(async (chunk) => {
+        const prompt = `Ты — Reply Radar. Напиши живые реплаи НА КАЖДЫЙ пост ниже (НЕ пропускай номера!).
+
+МОЙ ЖИВОЙ СТИЛЬ (build in public, 1h/day, $0 MRR, casual lowercase English):
+${myVoice}
+
+ПОСТЫ:
+${chunk.join('\n\n')}
+
+ПРАВИЛА:
+1. Для КАЖДОГО поста верни точный номер, @автора, возраст, ТОЧНУЮ ссылку https://x.com/.../status/... и ДВА варианта (A и B) на живом разговорном English (1–2 коротких предложения с телефона, без заумных слов).
+2. ЗАПРЕЩЕНО: "Spot on", "Let's get it", "Respect the grind", "Cheat code", "lol", "haha", "lmao", длинное тире "—", #хештеги и любые эмодзи (никаких 🚀, 💀, 🔥, 👀, 🍿, 🛠️!).
+3. Обязательно ставь --- между каждым постом.
+
+ФОРМАТ:
+[номер]) @[автор] ([возраст]) — [точная ссылка /status/...]
+A: [вариант 1 на casual English]
+B: [вариант 2 на casual English или живой вопрос]
+---`;
+        const { text } = await callAi({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: { temperature: 0.75, maxOutputTokens: 4096 }
+        });
+        return text
+          .replace(/(^|\n)(A:|B:)\s*(.+)/gm, (_, nl, p, body) =>
+            `${nl}${p} ${body
+              .replace(/\b(lol|haha+|lmao|rofl)\b[,.!?]*\s*/gi, '')
+              .replace(/[\u{1F300}-\u{1FAFF}]/gu, '')
+              .replace(/\s*—\s*/g, ' - ')
+              .trim()}`
+          )
+          .trim();
+      })
+    );
+    results.push(...waveOut);
+  }
+  return results.join('\n\n---\n\n');
+}
+
 app.post('/api/run-bot', async (req, res) => {
   try {
-    const { botId = '', systemPrompt = '', input = '', images = [] } = req.body || {};
-    const sp = systemPrompt.toLowerCase();
+    const { botId = '', systemPrompt = '', input = '', images = [], offset = 0 } = req.body || {};
 
-    // Для Reply Radar включаем батчинг, чтобы обрабатывать 20..120 постов без обрезки
-    if (botId === 'reply-radar' || /reply|репла|ранних/i.test(sp) || /Ссылка:\s*https:\/\/x\.com/i.test(input)) {
-      const { model, text } = await runReplyRadarBatched(input);
-      return res.json({ status: 'ok', model, text });
+    if (botId === 'reply-radar' || /reply|репла/i.test(systemPrompt)) {
+      const text = await runReplyRadarInChunks(input);
+      return res.json({ status: 'ok', model: 'chunked-reply-radar', text });
     }
 
     const finalPrompt = await buildPerBotPrompt(botId, systemPrompt, input);
@@ -1430,8 +1561,7 @@ app.post('/api/scan-now', async (req, res) => {
     status: 'ok',
     accounts: state.trackedAccounts,
     risingAccounts: state.risingAccounts,
-    candidates: state.discoveredCandidates,
-    tweets: state.latestTweetsCache,
+    tweets: sortTweetsNewestFirst(state.latestTweetsCache.filter(isValidExternalTweet)),
     drafts: state.autoDraftsCache
   });
 });
@@ -1515,10 +1645,30 @@ app.get('/api/tweets', (req, res) => {
 app.post('/api/accounts', async (req, res) => {
   const { accounts } = req.body;
   if (Array.isArray(accounts)) {
+    const prevSet = new Set(state.trackedAccounts.map((a) => a.toLowerCase()));
     state.trackedAccounts = cleanTrackedList(accounts);
+    const newlyAdded = state.trackedAccounts.filter((a) => !prevSet.has(a.toLowerCase()));
+
+    // Сразу качаем посты только что добавленного человека (за ~1 сек)
+    if (newlyAdded.length) {
+      const extra = await Promise.allSettled(
+        newlyAdded.map(async (u) => (await fetchUserTweets(u)).tweets.filter(isValidExternalTweet))
+      );
+      const uniq = new Map();
+      state.latestTweetsCache.filter(isValidExternalTweet).forEach((t) => uniq.set(t.id, t));
+      extra.forEach((r) => {
+        if (r.status === 'fulfilled') r.value.forEach((t) => uniq.set(t.id, t));
+      });
+      state.latestTweetsCache = sortTweetsNewestFirst([...uniq.values()]).slice(0, 140);
+    }
+
     await saveState();
   }
-  res.json({ status: 'updated', accounts: state.trackedAccounts });
+  res.json({
+    status: 'updated',
+    accounts: state.trackedAccounts,
+    tweets: sortTweetsNewestFirst(state.latestTweetsCache.filter(isValidExternalTweet))
+  });
 });
 
 await loadState();
