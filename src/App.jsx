@@ -39,29 +39,30 @@ const BOTS_CONFIG = [
   { id: 'growth-strategist', name: 'Growth Plan', icon: Compass, category: 'Стратегия', description: 'Тактический план роста охватов и переходов в профиль.', systemPrompt: 'Ты — X Growth Strategist.', defaultInput: 'Цель: системный рост охватов на ближайшие 2 месяца.' }
 ];
 
-const splitBlocks = (txt = '') => {
-  let b = txt.split(/\n\s*---+\s*\n/).map((x) => x.trim()).filter(Boolean);
-  if (b.length <= 1 && /\n\d+\)\s+@/.test(txt)) b = txt.split(/\n(?=\d+\)\s+@)/).map((x) => x.trim()).filter((x) => x && !/^\[.+\]$/.test(x));
-  return b.length ? b : txt.trim() ? [txt.trim()] : [];
-};
-
-const cleanLine = (l) => l.replace(/^#{1,4}\s*/, '').replace(/\*\*(.*?)\*\*/g, '$1').trim();
-
-function FormattedLine({ line, muted = false }) {
-  const c = cleanLine(line);
-  if (!c) return <div className="h-1.5" />;
-  const isHdr = /^(#{1,4}\s|\d+\.\s[А-ЯA-ZЁ]{3,}|Что написали|Вариант \d|РАЗБОР|\[.+\])/.test(line.trim());
-  return (
-    <div style={{ color: muted ? 'var(--text-muted)' : isHdr ? 'var(--accent)' : 'var(--text-primary)' }} className={muted ? 'text-xs leading-relaxed' : isHdr ? 'font-semibold text-sm mt-1.5' : 'text-[13.5px] leading-relaxed'}>
-      {c.split(/(https?:\/\/[^\s)]+)/g).map((p, i) =>
-        /^https?:\/\//.test(p) ? (
-          <a key={i} href={p} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--accent)' }} className="inline-flex items-center gap-1 underline underline-offset-2 break-all">
-            <span>{p}</span><ExternalLink className="w-3 h-3 shrink-0" />
-          </a>
-        ) : <span key={i}>{p}</span>
-      )}
-    </div>
-  );
+class SafeBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+  componentDidUpdate(prevProps) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.error) {
+      this.setState({ error: null });
+    }
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <div style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--accent)', color: 'var(--text-primary)' }} className="border rounded-xl p-4 text-xs space-y-2">
+          <div style={{ color: 'var(--accent)' }} className="font-semibold">Ошибка блока: {this.state.error.message}</div>
+          <button onClick={() => this.setState({ error: null })} className="odin-btn odin-btn-secondary px-3 py-1 rounded-lg">Восстановить</button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
 }
 
 const AUTO_EMOJIS = [
@@ -74,17 +75,37 @@ const AUTO_EMOJIS = [
   [/book|guide|playbook|course|learn|lesson|list|doc/i, '📘'],
   [/write|post|tweet|newsletter|content|story|log/i, '✍️'],
   [/saas|app|tool|product|build|ship|launch/i, '🛠️'],
-  [/dead|ghost|silence|noise|spam|pod|zero|fail|trap|bait|pod/i, '💀'],
+  [/dead|ghost|silence|noise|spam|pod|zero|fail|trap|bait/i, '💀'],
   [/fast|speed|quick|hour|day|time|minute/i, '⚡'],
   [/slow|long|compound|game|patience|year/i, '⏳']
 ];
 
-function pickAutoEmoji(title = '', sub = '') {
-  const full = `${title} ${sub}`;
-  for (const [re, em] of AUTO_EMOJIS) {
-    if (re.test(full)) return em;
-  }
-  return '📌';
+const pickEmoji = (t = '', s = '') => AUTO_EMOJIS.find(([re]) => re.test(`${t} ${s}`))?.[1] || '📌';
+
+const splitBlocks = (txt = '') => {
+  const str = String(txt || '');
+  let b = str.split(/\n\s*---+\s*\n/).map((x) => x.trim()).filter(Boolean);
+  if (b.length <= 1 && /\n\d+\)\s+@/.test(str)) b = str.split(/\n(?=\d+\)\s+@)/).map((x) => x.trim()).filter((x) => x && !/^\[.+\]$/.test(x));
+  return b.length ? b : str.trim() ? [str.trim()] : [];
+};
+
+const cleanLine = (l) => String(l || '').replace(/^#{1,4}\s*/, '').replace(/\*\*(.*?)\*\*/g, '$1').trim();
+
+function FormattedLine({ line, muted = false }) {
+  const c = cleanLine(line);
+  if (!c) return <div className="h-1.5" />;
+  const isHdr = /^(#{1,4}\s|\d+\.\s[А-ЯA-ZЁ]{3,}|Что написали|Вариант \d|РАЗБОР|\[.+\])/.test(String(line || '').trim());
+  return (
+    <div style={{ color: muted ? 'var(--text-muted)' : isHdr ? 'var(--accent)' : 'var(--text-primary)' }} className={muted ? 'text-xs leading-relaxed' : isHdr ? 'font-semibold text-sm mt-1.5' : 'text-[13.5px] leading-relaxed'}>
+      {c.split(/(https?:\/\/[^\s)]+)/g).map((p, i) =>
+        /^https?:\/\//.test(p) ? (
+          <a key={i} href={p} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--accent)' }} className="inline-flex items-center gap-1 underline underline-offset-2 break-all">
+            <span>{p}</span><ExternalLink className="w-3 h-3 shrink-0" />
+          </a>
+        ) : <span key={i}>{p}</span>
+      )}
+    </div>
+  );
 }
 
 function MatrixChartCard({ data, tweet, onCopy, copiedId, cid }) {
@@ -106,14 +127,11 @@ function MatrixChartCard({ data, tweet, onCopy, copiedId, cid }) {
 
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, W, H);
-
-    // Заголовок
     ctx.fillStyle = fg;
     ctx.font = 'bold 36px Manrope, system-ui, sans-serif';
     ctx.textAlign = 'left';
     ctx.fillText(data.title || '2x2 Matrix', 56, 66);
 
-    // Оси и стрелочки
     const cx = 600, cy = 495, padX = 95, padTop = 148, padBot = 845;
     ctx.strokeStyle = axis;
     ctx.lineWidth = 2;
@@ -136,7 +154,6 @@ function MatrixChartCard({ data, tweet, onCopy, copiedId, cid }) {
     drawArrow(padX, cy, -1, 0);
     drawArrow(W - padX, cy, 1, 0);
 
-    // Подписи осей
     ctx.fillStyle = fg;
     ctx.font = '600 20px Manrope, system-ui, sans-serif';
     ctx.textAlign = 'center';
@@ -147,7 +164,6 @@ function MatrixChartCard({ data, tweet, onCopy, copiedId, cid }) {
     ctx.textAlign = 'right';
     ctx.fillText(data.rightLabel || data.right_label || 'Slow →', W - 28, cy - 16);
 
-    // Ненавязчивые подписи углов квадрантов (если есть)
     const cl = data.cornerLabels || data.corner_labels;
     if (cl) {
       ctx.fillStyle = faint;
@@ -158,7 +174,6 @@ function MatrixChartCard({ data, tweet, onCopy, copiedId, cid }) {
       if (cl.br) { ctx.textAlign = 'right'; ctx.fillText(cl.br, W - 105, 832); }
     }
 
-    // Хаотичные непересекающиеся якоря по квадрантам (перемешиваются по seed)
     const pools = [
       [[0.22, 0.22], [0.76, 0.16], [0.46, 0.56], [0.80, 0.84], [0.18, 0.82]],
       [[0.24, 0.18], [0.78, 0.30], [0.44, 0.72], [0.16, 0.62], [0.82, 0.86]],
@@ -167,37 +182,26 @@ function MatrixChartCard({ data, tweet, onCopy, copiedId, cid }) {
     ];
 
     const q = data.quadrants || data;
-    const drawScatterQuad = (items = [], xMin, yMin, boxW, boxH, poolIdx) => {
+    const drawQuad = (items = [], xMin, yMin, boxW, boxH, poolIdx) => {
       if (!Array.isArray(items) || !items.length) return;
       const list = items.slice(0, 5);
       const pool = pools[(poolIdx + seed) % pools.length];
-      const chosenAnchors = list.length === 2 ? [pool[0], pool[3]] : pool;
-
+      const anchors = list.length === 2 ? [pool[0], pool[3]] : pool;
       list.forEach((item, idx) => {
-        const anchor = chosenAnchors[idx % chosenAnchors.length];
+        const anchor = anchors[idx % anchors.length];
         const title = typeof item === 'string' ? item : item.title || item.name || '';
         const subtitle = typeof item === 'string' ? '' : item.sub || item.desc || '';
-        const emoji = (typeof item === 'object' && item.emoji) || pickAutoEmoji(title, subtitle);
-
-        // Лёгкий органический сдвиг (не вылезает за рамки)
+        const emoji = (typeof item === 'object' && item.emoji) || pickEmoji(title, subtitle);
         const hash = [...title].reduce((a, ch) => a + ch.charCodeAt(0), 0) + seed * 17 + idx * 31;
-        const jx = ((hash % 29) - 14);
-        const jy = (((hash * 7) % 21) - 10);
+        const px = xMin + anchor[0] * boxW + ((hash % 29) - 14);
+        const py = yMin + anchor[1] * boxH + (((hash * 7) % 21) - 10);
 
-        const px = xMin + anchor[0] * boxW + jx;
-        const py = yMin + anchor[1] * boxH + jy;
-
-        // Эмодзи
         ctx.font = '30px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
         ctx.textAlign = 'center';
         ctx.fillText(emoji, px, py);
-
-        // Жирная подпись по центру под эмодзи
         ctx.fillStyle = fg;
         ctx.font = 'bold 17px Manrope, system-ui, sans-serif';
         ctx.fillText(String(title).slice(0, 24), px, py + 24);
-
-        // Мелкое пояснение под ней
         if (subtitle) {
           ctx.fillStyle = sub;
           ctx.font = '13px Manrope, system-ui, sans-serif';
@@ -206,10 +210,10 @@ function MatrixChartCard({ data, tweet, onCopy, copiedId, cid }) {
       });
     };
 
-    drawScatterQuad(q.topLeft || q.top_left || q.tl, 165, 195, 365, 225, 0);
-    drawScatterQuad(q.topRight || q.top_right || q.tr, 670, 195, 365, 225, 1);
-    drawScatterQuad(q.bottomLeft || q.bottom_left || q.bl, 165, 555, 365, 225, 2);
-    drawScatterQuad(q.bottomRight || q.bottom_right || q.br, 670, 555, 365, 225, 3);
+    drawQuad(q.topLeft || q.top_left || q.tl, 165, 195, 365, 225, 0);
+    drawQuad(q.topRight || q.top_right || q.tr, 670, 195, 365, 225, 1);
+    drawQuad(q.bottomLeft || q.bottom_left || q.bl, 165, 555, 365, 225, 2);
+    drawQuad(q.bottomRight || q.bottom_right || q.br, 670, 555, 365, 225, 3);
 
     if (watermark) {
       ctx.fillStyle = faint;
@@ -233,12 +237,11 @@ function MatrixChartCard({ data, tweet, onCopy, copiedId, cid }) {
           <LayoutGrid className="w-3.5 h-3.5" /> Сетка 2×2
         </span>
         <div className="flex items-center gap-1.5 flex-wrap">
-          <button onClick={() => setSeed((s) => s + 1)} className="odin-btn odin-btn-secondary text-xs px-2.5 py-1 rounded-lg flex items-center gap-1" title="Разбросать точки иначе">
+          <button onClick={() => setSeed((s) => s + 1)} className="odin-btn odin-btn-secondary text-xs px-2.5 py-1 rounded-lg flex items-center gap-1">
             <Shuffle className="w-3 h-3" /><span>Перемешать</span>
           </button>
           <button onClick={() => setLight((v) => !v)} className="odin-btn odin-btn-secondary text-xs px-2.5 py-1 rounded-lg flex items-center gap-1">
-            {light ? <Moon className="w-3 h-3" /> : <Sun className="w-3 h-3" />}
-            <span>{light ? 'Тёмная' : 'Светлая'}</span>
+            {light ? <Moon className="w-3 h-3" /> : <Sun className="w-3 h-3" />}<span>{light ? 'Тёмная' : 'Светлая'}</span>
           </button>
           <button onClick={() => setWatermark((v) => !v)} className="odin-btn odin-btn-secondary text-xs px-2.5 py-1 rounded-lg">
             {watermark ? 'Ник: вкл' : 'Ник: выкл'}
@@ -246,16 +249,8 @@ function MatrixChartCard({ data, tweet, onCopy, copiedId, cid }) {
           <button onClick={downloadPng} className="odin-btn odin-btn-primary text-xs px-3 py-1 rounded-lg font-medium flex items-center gap-1">
             <Download className="w-3 h-3" /> PNG
           </button>
-          {tweet && (
-            <button onClick={() => onCopy(tweet, cid)} className="odin-btn odin-btn-secondary text-xs px-2.5 py-1 rounded-lg">
-              {copiedId === cid ? 'Скопировано' : 'Копировать EN'}
-            </button>
-          )}
-          {tweet && (
-            <a href={`https://x.com/intent/post?text=${encodeURIComponent(tweet)}`} target="_blank" rel="noopener noreferrer" className="odin-btn odin-btn-secondary text-xs px-2.5 py-1 rounded-lg flex items-center gap-1">
-              <Send className="w-3 h-3" /> В X
-            </a>
-          )}
+          {tweet && <button onClick={() => onCopy(tweet, cid)} className="odin-btn odin-btn-secondary text-xs px-2.5 py-1 rounded-lg">{copiedId === cid ? 'Скопировано' : 'Копировать EN'}</button>}
+          {tweet && <a href={`https://x.com/intent/post?text=${encodeURIComponent(tweet)}`} target="_blank" rel="noopener noreferrer" className="odin-btn odin-btn-secondary text-xs px-2.5 py-1 rounded-lg flex items-center gap-1"><Send className="w-3 h-3" /> В X</a>}
         </div>
       </div>
       {tweet && <div style={{ color: 'var(--text-primary)' }} className="text-sm">{tweet}</div>}
@@ -264,7 +259,7 @@ function MatrixChartCard({ data, tweet, onCopy, copiedId, cid }) {
   );
 }
 
-function OutputBlocks({ text, translatedBlocks, viewMode, copiedId, onCopy }) {
+function OutputBlocks({ text, translatedBlocks, viewMode, copiedId, onCopy, onMarkReplied }) {
   const blocks = splitBlocks(text);
   const hasTr = Array.isArray(translatedBlocks) && translatedBlocks.length === blocks.length;
 
@@ -288,6 +283,7 @@ function OutputBlocks({ text, translatedBlocks, viewMode, copiedId, onCopy }) {
         const dRU = block.match(/(?:^|\n)RU:\s*([\s\S]*?)(?=\n---|$)/)?.[1]?.trim();
         const dTitle = dEN ? block.split('\n').find((l) => l.trim() && !/^(EN|RU):/i.test(l.trim())) : null;
         const num = block.match(/^(\d+)\)\s+@/)?.[1];
+        const tweetId = block.match(/\/status\/(\d+)/)?.[1] || '';
         const badge = dTitle ? cleanLine(dTitle) : num ? `Пост ${num}` : `Материал ${idx + 1}`;
         const isPost = !rA && !rB && !dEN && !/^\[.+\]/.test(cleanCopy) && !/^(1\.|ЛИДЕР|АНАТОМИЯ|ЧТО СЕЙЧАС|Что написали|РАЗБОР)/i.test(cleanCopy);
         const ru = hasTr ? translatedBlocks[idx] : '';
@@ -305,7 +301,7 @@ function OutputBlocks({ text, translatedBlocks, viewMode, copiedId, onCopy }) {
                   </span>
                 )}
               </div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 flex-wrap">
                 {rA && (
                   <button onClick={() => onCopy(rA, `${cid}-a`)} className="odin-btn odin-btn-secondary text-xs px-2.5 py-1 rounded-lg flex items-center gap-1">
                     {copiedId === `${cid}-a` ? <Check className="w-3 h-3" style={{ color: 'var(--ok)' }} /> : <Copy className="w-3 h-3" />}
@@ -316,6 +312,11 @@ function OutputBlocks({ text, translatedBlocks, viewMode, copiedId, onCopy }) {
                   <button onClick={() => onCopy(rB, `${cid}-b`)} className="odin-btn odin-btn-secondary text-xs px-2.5 py-1 rounded-lg flex items-center gap-1">
                     {copiedId === `${cid}-b` ? <Check className="w-3 h-3" style={{ color: 'var(--ok)' }} /> : <Copy className="w-3 h-3" />}
                     <span>{copiedId === `${cid}-b` ? 'Скопировано' : 'Вариант B'}</span>
+                  </button>
+                )}
+                {(rA || rB) && typeof onMarkReplied === 'function' && (
+                  <button onClick={() => onMarkReplied(tweetId, idx)} className="odin-btn odin-btn-secondary text-xs px-2 py-1 rounded-lg flex items-center gap-1" title="Скрыть пост — больше не показывать в радаре">
+                    <Check className="w-3 h-3" style={{ color: 'var(--ok)' }} /><span>Ответил</span>
                   </button>
                 )}
                 {dEN && (
@@ -419,8 +420,9 @@ export default function OdinStudioApp() {
     if (prevScan.current && !radar.isScanning) {
       syncDrafts(true);
       setReplyOffset(0);
-      const t = setTimeout(() => syncDrafts(true), 400);
-      return () => clearTimeout(t);
+      const t1 = setTimeout(() => syncDrafts(true), 400);
+      const t2 = setTimeout(() => syncDrafts(true), 7000);
+      return () => { clearTimeout(t1); clearTimeout(t2); };
     }
     prevScan.current = radar.isScanning;
   }, [radar.isScanning]);
@@ -472,6 +474,20 @@ export default function OdinStudioApp() {
     } catch (e) {
       setOutputs((p) => ({ ...p, [activeBotId]: `Ошибка: ${e.message}` }));
     } finally { setLoading(false); }
+  };
+
+  const markReplied = (tweetId, blockIdx) => {
+    if (tweetId) {
+      fetch('http://localhost:3001/api/mark-replied', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: tweetId })
+      }).catch(() => {});
+    }
+    setOutputs((prev) => {
+      const blocks = splitBlocks(prev[activeBotId] || '').filter((_, i) => i !== blockIdx);
+      return { ...prev, [activeBotId]: blocks.join('\n\n---\n\n') };
+    });
   };
 
   const discoverPeople = async () => {
@@ -528,39 +544,24 @@ export default function OdinStudioApp() {
 
   return (
     <div style={{ backgroundColor: 'var(--bg-canvas)', color: 'var(--text-primary)' }} className="flex flex-col lg:flex-row min-h-screen lg:h-screen antialiased lg:overflow-hidden">
-      {/* Сайдбар */}
       <aside style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }} className="hidden lg:flex w-64 shrink-0 border-r flex-col justify-between">
         <div className="min-h-0 flex flex-col">
           <div style={{ borderColor: 'var(--border)' }} className="px-5 py-4 border-b flex items-center justify-between">
             <div className="flex items-center gap-2.5">
-              <div style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }} className="w-8 h-8 rounded-lg flex items-center justify-center">
-                <Columns className="w-4 h-4" />
-              </div>
+              <div style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }} className="w-8 h-8 rounded-lg flex items-center justify-center"><Columns className="w-4 h-4" /></div>
               <div>
                 <h1 className="font-editorial text-xl font-bold leading-none tracking-tight">ODIN</h1>
                 <p style={{ color: 'var(--text-muted)' }} className="text-[11px] mt-0.5">Editorial Desk</p>
               </div>
             </div>
-            <button onClick={() => setModal('settings')} className="odin-btn p-1.5 rounded-lg hover:opacity-75" style={{ color: 'var(--text-muted)' }} title="Настройки">
-              <Settings className="w-4 h-4" />
-            </button>
+            <button onClick={() => setModal('settings')} className="odin-btn p-1.5 rounded-lg hover:opacity-75" style={{ color: 'var(--text-muted)' }} title="Настройки"><Settings className="w-4 h-4" /></button>
           </div>
-
           <div className="p-2.5 space-y-0.5 overflow-y-auto flex-1">
             {BOTS_CONFIG.map((bot) => {
               const Icon = bot.icon;
               const isAct = bot.id === activeBotId;
               return (
-                <button
-                  key={bot.id}
-                  onClick={() => setActiveBotId(bot.id)}
-                  style={{
-                    backgroundColor: isAct ? 'var(--accent-soft)' : 'transparent',
-                    color: isAct ? 'var(--text-primary)' : 'var(--text-secondary)',
-                    borderColor: isAct ? 'var(--accent)' : 'transparent'
-                  }}
-                  className="odin-btn w-full flex items-center gap-2.5 px-3 py-2 rounded-lg border text-left"
-                >
+                <button key={bot.id} onClick={() => setActiveBotId(bot.id)} style={{ backgroundColor: isAct ? 'var(--accent-soft)' : 'transparent', color: isAct ? 'var(--text-primary)' : 'var(--text-secondary)', borderColor: isAct ? 'var(--accent)' : 'transparent' }} className="odin-btn w-full flex items-center gap-2.5 px-3 py-2 rounded-lg border text-left">
                   <Icon className="w-4 h-4 shrink-0" style={{ color: isAct ? 'var(--accent)' : 'var(--text-muted)' }} strokeWidth={1.75} />
                   <span className="text-[13px] font-medium truncate flex-1">{bot.name}</span>
                   {outputs[bot.id] && <span style={{ backgroundColor: 'var(--ok)' }} className="w-1.5 h-1.5 rounded-full shrink-0" />}
@@ -569,7 +570,6 @@ export default function OdinStudioApp() {
             })}
           </div>
         </div>
-
         <div style={{ borderColor: 'var(--border)' }} className="p-3 border-t">
           <button onClick={() => setModal('git')} className="odin-btn odin-btn-secondary w-full flex items-center justify-center gap-2 py-2 rounded-lg text-xs font-medium">
             <GitBranch className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} /><span>Синхронизация Git</span>
@@ -577,15 +577,12 @@ export default function OdinStudioApp() {
         </div>
       </aside>
 
-      {/* Рабочая область */}
       <main className="flex-1 min-w-0 min-h-0 flex flex-col">
         <header style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }} className="shrink-0 border-b px-4 lg:px-7 py-3 flex items-center justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-3 min-w-0">
             {activeBot && (
               <>
-                <div style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--accent)', borderColor: 'var(--border)' }} className="p-2 rounded-lg border shrink-0">
-                  <activeBot.icon className="w-4 h-4" strokeWidth={1.75} />
-                </div>
+                <div style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--accent)', borderColor: 'var(--border)' }} className="p-2 rounded-lg border shrink-0"><activeBot.icon className="w-4 h-4" strokeWidth={1.75} /></div>
                 <div className="min-w-0">
                   <h2 className="font-editorial text-xl font-bold leading-tight truncate">{activeBot.name}</h2>
                   <p style={{ color: 'var(--text-muted)' }} className="text-xs truncate">{activeBot.description}</p>
@@ -593,68 +590,37 @@ export default function OdinStudioApp() {
               </>
             )}
           </div>
-
           <div className="flex items-center gap-2 flex-wrap">
             <div style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border)' }} className="flex items-center gap-1 p-1 rounded-lg border">
               {THEMES.map((t) => (
-                <button
-                  key={t.id}
-                  onClick={() => setTheme(t.id)}
-                  style={{
-                    backgroundColor: theme === t.id ? 'var(--bg-elevated)' : 'transparent',
-                    color: theme === t.id ? 'var(--text-primary)' : 'var(--text-muted)'
-                  }}
-                  className="odin-btn flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium"
-                >
-                  <span style={{ backgroundColor: t.swatch }} className="w-2.5 h-2.5 rounded-full border border-black/15" />
-                  <span className="hidden sm:inline">{t.label}</span>
+                <button key={t.id} onClick={() => setTheme(t.id)} style={{ backgroundColor: theme === t.id ? 'var(--bg-elevated)' : 'transparent', color: theme === t.id ? 'var(--text-primary)' : 'var(--text-muted)' }} className="odin-btn flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium">
+                  <span style={{ backgroundColor: t.swatch }} className="w-2.5 h-2.5 rounded-full border border-black/15" /><span className="hidden sm:inline">{t.label}</span>
                 </button>
               ))}
             </div>
-
             <button onClick={() => setModal('tr')} className="odin-btn odin-btn-secondary flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg font-medium">
               <Languages className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} /><span>Переводчик</span>
             </button>
           </div>
         </header>
 
-        {/* Мобильная навигация */}
         <div style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }} className="flex lg:hidden gap-1.5 px-4 py-2 border-b overflow-x-auto shrink-0">
           {BOTS_CONFIG.map((bot) => (
-            <button
-              key={bot.id}
-              onClick={() => setActiveBotId(bot.id)}
-              className={`odin-btn px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 ${bot.id === activeBotId ? 'odin-btn-primary' : 'odin-btn-secondary'}`}
-            >
-              {bot.name}
-            </button>
+            <button key={bot.id} onClick={() => setActiveBotId(bot.id)} className={`odin-btn px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 ${bot.id === activeBotId ? 'odin-btn-primary' : 'odin-btn-secondary'}`}>{bot.name}</button>
           ))}
         </div>
 
-        {/* 2-колоночная сетка */}
         <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-2 gap-5 p-4 lg:p-6 lg:overflow-hidden">
-          {/* Левая колонка */}
-          <div
-            onPaste={handlePaste}
-            onDragOver={(e) => activeBotId === 'dialog-helper' && e.preventDefault()}
-            onDrop={(e) => { if (activeBotId === 'dialog-helper') { e.preventDefault(); attachFiles(e.dataTransfer?.files); } }}
-            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-            className="flex flex-col min-h-[460px] lg:h-full lg:min-h-0 border rounded-xl p-5 overflow-hidden"
-          >
+          <div onPaste={handlePaste} onDragOver={(e) => activeBotId === 'dialog-helper' && e.preventDefault()} onDrop={(e) => { if (activeBotId === 'dialog-helper') { e.preventDefault(); attachFiles(e.dataTransfer?.files); } }} style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }} className="flex flex-col min-h-[460px] lg:h-full lg:min-h-0 border rounded-xl p-5 overflow-hidden">
             <div className="flex items-center justify-between mb-3 shrink-0">
-              <label style={{ color: 'var(--text-muted)' }} className="text-xs font-semibold uppercase tracking-wider flex items-center gap-2">
-                <Code className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} /> Черновик и данные
-              </label>
-              <button onClick={() => { setInputs((p) => ({ ...p, [activeBotId]: activeBot.defaultInput })); if (activeBotId === 'post-studio') setSelectedFormatId('trends'); if (activeBotId === 'dialog-helper') setImages([]); }} className="odin-btn text-xs flex items-center gap-1 hover:opacity-75" style={{ color: 'var(--text-muted)' }}>
-                <RefreshCw className="w-3 h-3" /> Сбросить
-              </button>
+              <label style={{ color: 'var(--text-muted)' }} className="text-xs font-semibold uppercase tracking-wider flex items-center gap-2"><Code className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} /> Черновик и данные</label>
+              <button onClick={() => { setInputs((p) => ({ ...p, [activeBotId]: activeBot.defaultInput })); if (activeBotId === 'post-studio') setSelectedFormatId('trends'); if (activeBotId === 'dialog-helper') setImages([]); }} className="odin-btn text-xs flex items-center gap-1 hover:opacity-75" style={{ color: 'var(--text-muted)' }}><RefreshCw className="w-3 h-3" /> Сбросить</button>
             </div>
 
             {activeBotId === 'post-studio' && (
               <div className="mb-3 shrink-0 flex flex-wrap gap-1.5">
                 {POST_FORMATS.map((f) => {
                   const FIcon = f.icon;
-                  const isSelected = selectedFormatId === f.id;
                   return (
                     <button
                       key={f.id}
@@ -665,7 +631,7 @@ export default function OdinStudioApp() {
                         setInputs((p) => ({ ...p, 'post-studio': nextTxt }));
                         if (f.autoRun) setTimeout(() => runBot(0, nextTxt), 40);
                       }}
-                      className={`odin-chip text-xs px-2.5 py-1.5 rounded-lg flex items-center gap-1.5 ${isSelected ? 'odin-chip-active' : ''}`}
+                      className={`odin-chip text-xs px-2.5 py-1.5 rounded-lg flex items-center gap-1.5 ${selectedFormatId === f.id ? 'odin-chip-active' : ''}`}
                     >
                       <FIcon className="w-3.5 h-3.5" /><span>{f.label}</span>
                     </button>
@@ -677,9 +643,7 @@ export default function OdinStudioApp() {
             {activeBotId === 'dialog-helper' && (
               <div style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-strong)' }} className="mb-3 shrink-0 border border-dashed rounded-xl p-3">
                 <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
-                  <span style={{ color: 'var(--text-secondary)' }} className="flex items-center gap-2">
-                    <Image className="w-4 h-4" style={{ color: 'var(--accent)' }} /> Вставь скрин через Ctrl+V
-                  </span>
+                  <span style={{ color: 'var(--text-secondary)' }} className="flex items-center gap-2"><Image className="w-4 h-4" style={{ color: 'var(--accent)' }} /> Вставь скрин через Ctrl+V</span>
                   <div className="flex gap-1.5">
                     <input ref={fileRef} type="file" accept="image/*" multiple className="hidden" onChange={(e) => { attachFiles(e.target.files); e.target.value = ''; }} />
                     <button onClick={() => fileRef.current?.click()} className="odin-btn odin-btn-secondary px-2.5 py-1 rounded-lg text-xs font-medium">+ Скрин</button>
@@ -690,10 +654,9 @@ export default function OdinStudioApp() {
               </div>
             )}
 
-            {/* Передаём ВСЕ свойства radar ({...radar}), чтобы работали "Найти авторов", "Предложка" и "Искать" */}
-            <div className="odin-radar-host shrink-0">
-              <RadarControlPanel activeBotId={activeBotId} {...radar} />
-            </div>
+            <SafeBoundary resetKey={activeBotId}>
+              <div className="odin-radar-host shrink-0"><RadarControlPanel activeBotId={activeBotId} {...radar} /></div>
+            </SafeBoundary>
 
             {(activeBotId === 'reply-radar' || activeBotId === 'researcher') && (
               <div className="mb-3 shrink-0">
@@ -704,10 +667,7 @@ export default function OdinStudioApp() {
                 {discoverMsg && <p style={{ color: 'var(--text-muted)' }} className="text-[11px] mt-1.5 text-center">{discoverMsg}</p>}
                 {candidates.length > 0 && (
                   <div style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border)' }} className="mt-2 border rounded-xl p-2.5 max-h-40 overflow-y-auto space-y-1.5">
-                    <div className="flex justify-between text-[11px] px-1">
-                      <span style={{ color: 'var(--text-muted)' }}>Кандидаты в ленту:</span>
-                      <button onClick={() => setCandidates([])} className="odin-btn" style={{ color: 'var(--text-muted)' }}>Скрыть</button>
-                    </div>
+                    <div className="flex justify-between text-[11px] px-1"><span style={{ color: 'var(--text-muted)' }}>Кандидаты в ленту:</span><button onClick={() => setCandidates([])} className="odin-btn" style={{ color: 'var(--text-muted)' }}>Скрыть</button></div>
                     {candidates.map((c) => (
                       <div key={c.handle} style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border)' }} className="flex items-center justify-between gap-2 p-2 rounded-lg border text-xs">
                         <div className="min-w-0 flex-1">
@@ -725,21 +685,13 @@ export default function OdinStudioApp() {
               </div>
             )}
 
-            <textarea
-              value={inputs[activeBotId] || ''}
-              onChange={(e) => setInputs((p) => ({ ...p, [activeBotId]: e.target.value }))}
-              placeholder="Напиши заметку, мысль или вставь переписку..."
-              style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-              className="flex-1 min-h-[160px] lg:min-h-0 w-full border rounded-xl p-4 text-[13px] focus:outline-none resize-none font-mono-clean overflow-y-auto"
-            />
+            <textarea value={inputs[activeBotId] || ''} onChange={(e) => setInputs((p) => ({ ...p, [activeBotId]: e.target.value }))} placeholder="Напиши заметку, мысль или вставь переписку..." style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border)', color: 'var(--text-primary)' }} className="flex-1 min-h-[160px] lg:min-h-0 w-full border rounded-xl p-4 text-[13px] focus:outline-none resize-none font-mono-clean overflow-y-auto" />
 
             <div className="mt-4 shrink-0 flex items-center justify-between gap-2 flex-wrap">
               <span style={{ color: 'var(--text-muted)' }} className="text-xs">Ручная публикация</span>
               <div className="flex items-center gap-2">
                 {activeBotId === 'reply-radar' && totalTweets > 20 && nextOff < totalTweets && (
-                  <button onClick={() => runBot(nextOff)} disabled={loading} className="odin-btn odin-btn-secondary px-3.5 py-2 rounded-lg text-xs font-medium">
-                    + След. 20 ({nextOff + 1}–{Math.min(nextOff + 20, totalTweets)})
-                  </button>
+                  <button onClick={() => runBot(nextOff)} disabled={loading} className="odin-btn odin-btn-secondary px-3.5 py-2 rounded-lg text-xs font-medium">+ След. 20 ({nextOff + 1}–{Math.min(nextOff + 20, totalTweets)})</button>
                 )}
                 <button onClick={() => runBot(0)} disabled={loading} className="odin-btn odin-btn-primary flex items-center gap-2 px-5 py-2.5 rounded-lg font-medium text-sm">
                   {loading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Play className="w-3.5 h-3.5 fill-current" />}
@@ -749,43 +701,45 @@ export default function OdinStudioApp() {
             </div>
           </div>
 
-          {/* Правая колонка */}
           <div style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }} className="flex flex-col min-h-[460px] lg:h-full lg:min-h-0 border rounded-xl p-5 overflow-hidden">
             <div className="flex items-center justify-between gap-2 mb-3 shrink-0 flex-wrap">
-              <label style={{ color: 'var(--text-muted)' }} className="text-xs font-semibold uppercase tracking-wider flex items-center gap-2">
-                <Terminal className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} /> Готовые материалы
-              </label>
+              <label style={{ color: 'var(--text-muted)' }} className="text-xs font-semibold uppercase tracking-wider flex items-center gap-2"><Terminal className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} /> Готовые материалы</label>
               {activeOut && (
                 <div className="flex items-center gap-2">
                   {activeTr ? (
                     <div style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border)' }} className="flex border rounded-lg p-0.5 text-[11px]">
                       {['en', 'bilingual', 'ru'].map((m) => (
-                        <button key={m} onClick={() => setViewMode(m)} style={{ backgroundColor: viewMode === m ? 'var(--accent)' : 'transparent', color: viewMode === m ? 'var(--accent-fg)' : 'var(--text-muted)' }} className="odin-btn px-2 py-0.5 rounded-md font-medium">
-                          {m === 'bilingual' ? 'EN + RU' : m.toUpperCase()}
-                        </button>
+                        <button key={m} onClick={() => setViewMode(m)} style={{ backgroundColor: viewMode === m ? 'var(--accent)' : 'transparent', color: viewMode === m ? 'var(--accent-fg)' : 'var(--text-muted)' }} className="odin-btn px-2 py-0.5 rounded-md font-medium">{m === 'bilingual' ? 'EN + RU' : m.toUpperCase()}</button>
                       ))}
                     </div>
                   ) : activeBotId !== 'dialog-helper' && (
                     <button onClick={translateOut} disabled={translating} className="odin-btn odin-btn-secondary text-xs px-2.5 py-1 rounded-lg flex items-center gap-1">
-                      {translating ? <RefreshCw className="w-3 h-3 animate-spin" /> : <Languages className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />}
-                      <span>{translating ? 'Перевод...' : 'Перевести на RU'}</span>
+                      {translating ? <RefreshCw className="w-3 h-3 animate-spin" /> : <Languages className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />}<span>{translating ? 'Перевод...' : 'Перевести на RU'}</span>
                     </button>
                   )}
                   <button onClick={() => copy(activeOut, 'out')} className="odin-btn odin-btn-secondary text-xs px-2.5 py-1 rounded-lg font-medium flex items-center gap-1">
-                    {copiedId === 'out' ? <Check className="w-3.5 h-3.5" style={{ color: 'var(--ok)' }} /> : <Copy className="w-3.5 h-3.5" />}
-                    <span>{copiedId === 'out' ? 'Скопировано' : 'Копировать всё'}</span>
+                    {copiedId === 'out' ? <Check className="w-3.5 h-3.5" style={{ color: 'var(--ok)' }} /> : <Copy className="w-3.5 h-3.5" />}<span>{copiedId === 'out' ? 'Скопировано' : 'Копировать всё'}</span>
                   </button>
                 </div>
               )}
             </div>
             <div style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border)' }} className="flex-1 min-h-0 border rounded-xl p-4 overflow-y-auto">
-              {activeOut ? (
-                <OutputBlocks text={activeOut} translatedBlocks={activeTr} viewMode={viewMode} copiedId={copiedId} onCopy={copy} />
-              ) : (
-                <div style={{ color: 'var(--text-muted)' }} className="h-full flex flex-col items-center justify-center text-sm">
-                  Выбери формат слева и нажми кнопку запуска
-                </div>
-              )}
+              <SafeBoundary resetKey={`${activeBotId}-${activeOut.slice(0, 20)}`}>
+                {activeOut ? (
+                  <OutputBlocks
+                    text={activeOut}
+                    translatedBlocks={activeTr}
+                    viewMode={viewMode}
+                    copiedId={copiedId}
+                    onCopy={copy}
+                    onMarkReplied={activeBotId === 'reply-radar' ? markReplied : null}
+                  />
+                ) : (
+                  <div style={{ color: 'var(--text-muted)' }} className="h-full flex flex-col items-center justify-center text-sm">
+                    {activeBotId === 'reply-radar' ? 'Нажми «Реплаи 1–20» или «Обновить ленту»' : 'Выбери формат слева и нажми кнопку запуска'}
+                  </div>
+                )}
+              </SafeBoundary>
             </div>
           </div>
         </div>
@@ -794,10 +748,7 @@ export default function OdinStudioApp() {
       {modal === 'tr' && (
         <div className="fixed inset-0 bg-black/45 backdrop-blur-[2px] flex items-center justify-center z-50 p-4">
           <div style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }} className="border rounded-xl p-6 w-full max-w-2xl shadow-xl">
-            <div className="flex justify-between items-center mb-3">
-              <h3 className="font-editorial text-xl font-bold">Переводчик RU ↔ English для X</h3>
-              <button onClick={() => setModal(null)} className="odin-btn"><X className="w-4 h-4" style={{ color: 'var(--text-muted)' }} /></button>
-            </div>
+            <div className="flex justify-between items-center mb-3"><h3 className="font-editorial text-xl font-bold">Переводчик RU ↔ English для X</h3><button onClick={() => setModal(null)} className="odin-btn"><X className="w-4 h-4" style={{ color: 'var(--text-muted)' }} /></button></div>
             <textarea value={trIn} onChange={(e) => setTrIn(e.target.value)} rows={4} placeholder="Мысль на русском или пост из X..." style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border)', color: 'var(--text-primary)' }} className="w-full border rounded-xl p-3 text-sm resize-none focus:outline-none" />
             <div className="flex gap-2 mt-3 flex-wrap">
               <button onClick={() => quickTranslate('en_x')} disabled={trLoading} className="odin-btn odin-btn-primary px-4 py-2 text-xs font-medium rounded-lg">{trLoading ? 'Перевожу...' : 'В живой English'}</button>

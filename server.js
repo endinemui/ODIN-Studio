@@ -88,6 +88,7 @@ let state = {
   risingAccounts: [],
   discoveredCandidates: [],
   dismissedAccounts: [],
+  repliedIds: [],
   seenIds: [],
   myTweetsCache: [], // твои посты хранятся отдельно только для стиля и аналитики
   latestTweetsCache: [], // чужие реальные посты для ленты и Reply Radar
@@ -144,9 +145,11 @@ function isMyTweet(t) {
 }
 
 function isValidExternalTweet(t) {
-  return Boolean(t && t.text && !isLoginWallText(t.text) && !isJinaProfileDump(t) && !isMyTweet(t));
+  const repliedSet = new Set(state.repliedIds || []);
+  return Boolean(
+    t && t.text && !isLoginWallText(t.text) && !isJinaProfileDump(t) && !isMyTweet(t) && !repliedSet.has(String(t.id))
+  );
 }
-
 function isCleanIndieTweet(t) {
   if (!isValidExternalTweet(t)) return false;
   if (getAgeHours(t.createdAt) > 36) return false;
@@ -267,6 +270,7 @@ async function saveState() {
   state.mainAccount = MAIN_ACCOUNT;
   state.trackedAccounts = cleanTrackedList(state.trackedAccounts);
   state.seenIds = state.seenIds.slice(-800);
+  state.repliedIds = (state.repliedIds || []).slice(-1000);
   state.agentLogs = state.agentLogs.slice(-60);
   state.risingAccounts = state.risingAccounts.slice(-30);
   state.discoveredCandidates = state.discoveredCandidates.slice(0, 20);
@@ -1415,134 +1419,146 @@ ${HUMAN_WRITING_RULES}
 ${inp}`;
 }
 
-async function runReplyRadarInChunks(input = '') {
-  const prompt = `Ты пишешь живые реплаи в X от лица инди-билдера (строит AI/SaaS проекты с нуля по 1 часу в день, стиль lowercase).
-Напиши по 2 ответа (A и B) НА КАЖДЫЙ пост ниже (не пропускай номера!).
+async function runReplyRadarBatch(input = '', offset = 0) {
+  const callAi = typeof callGeminiWithFallback === 'function' ? callGeminiWithFallback : callGemini;
+  const repliedSet = new Set(state.repliedIds || []);
+  const cacheById = new Map((state.latestTweetsCache || []).map((t) => [String(t.id), t]));
 
-ОБРАЗЕЦ СТИЛЯ:
-- Вариант A (в стиле @Denche2005 — конкретный шрам, личный факт или короткая практика из жизни, 6–15 слов).
-- Вариант B (в стиле @MaximLevoshin — острый короткий вывод, ирония или неожиданный угол без воды, 5–13 слов).
+  const calcAge = (d) => {
+    const ts = d ? Date.parse(d) || 0 : 0;
+    const h = ts ? Math.max(0, (Date.now() - ts) / 3600000) : 999;
+    return h >= 900 ? 'recent' : h < 1 ? `${Math.max(1, Math.round(h * 60))}m ago` : h < 48 ? `${Math.round(h)}h ago` : `${Math.round(h / 24)}d ago`;
+  };
 
-СТРОГО ЗАПРЕЩЕНО (БРАК):
-- Никаких ботовых комплиментов: "clean setup", "love seeing this", "great point", "completely true", "respect the grind", "noticed the same thing", "listening, go on".
-- Никаких вопросов-анкет как от техподдержки ("does it work well with multiple displays?").
-- Никакого пересказа поста своими словами и никаких длинных описаний.
-- Без "lol", "haha", "—", #хештегов и эмодзи. Пиши как живой человек с телефона с маленькой буквы.
+  // Берем посты из кэша (или из текста), всегда с актуальным возрастом и без уже отвеченных!
+  let sourceTweets = sortTweetsNewestFirst((state.latestTweetsCache || []).filter(isValidExternalTweet));
+
+  // Если пользователь вставил вручную ссылки/текст не из кэша
+  const inputChunks = input
+    .split(/\n(?=\d+\)\s+@)/)
+    .map((s) => s.trim())
+    .filter((s) => /^\d+\)\s+@/.test(s) && /\/status\/\d+/.test(s));
+
+  let items = [];
+  if (inputChunks.length && !/Свежие посты из X Radar/i.test(input)) {
+    items = inputChunks
+      .map((raw) => {
+        const id = raw.match(/\/status\/(\d+)/)?.[1] || '';
+        const cached = cacheById.get(id);
+        if (repliedSet.has(id)) return null;
+        if (cached) {
+          return `${raw.split('\n')[0].replace(/\[.*?\]/, `[${calcAge(cached.createdAt)} | ❤️${cached.likes || 0}]`)}\n"${cached.text}"\nСсылка: ${cached.url}`;
+        }
+        return raw;
+      })
+      .filter(Boolean);
+  } else {
+    items = sourceTweets.map(
+      (t, idx) =>
+        `${idx + 1}) ${t.author} [${calcAge(t.createdAt)} | ❤️${t.likes || 0} | 👥${t.authorFollowers || 0}]: "${t.text}"\nСсылка: ${t.url}`
+    );
+  }
+
+  const safeOffset = Math.max(0, Number(offset) || 0);
+  const batch = items.slice(safeOffset, safeOffset + 20);
+  if (!batch.length) return 'Все доступные посты уже обработаны или отмечены как отвеченные. Нажми «Обновить ленту».';
+
+  const myVoice =
+    (state.myTweetsCache || []).slice(0, 4).map((t) => `- "${t.text}"`).join('\n') ||
+    '- "$0 mrr. 209 followers. building with code & ai 1h a day in public."';
+
+  // Делим 20 постов на 2 быстрые параллельные пачки по 10 — никогда не теряет ссылки и номера
+  const subChunks = [];
+  for (let i = 0; i < batch.length; i += 10) subChunks.push(batch.slice(i, i + 10));
+
+  const outParts = await Promise.all(
+    subChunks.map(async (group) => {
+      const prompt = `Ты пишешь живые реплаи в X от лица инди-билдера (строит AI/SaaS проекты с нуля по 1 часу в день, стиль lowercase).
+Напиши по 2 ответа (A и B) НА КАЖДЫЙ пост ниже (сохраняй точный номер из начала строки, точный возраст [..ago] и точную ссылку!).
+
+МОЙ ЖИВОЙ СТИЛЬ:
+${myVoice}
+
+ОБРАЗЕЦ:
+- A (в стиле @Denche2005 — конкретный шрам, личный факт или короткая практика, 6–15 слов).
+- B (в стиле @MaximLevoshin — острый короткий вывод, ирония или неожиданный угол без воды, 5–13 слов).
+
+ЗАПРЕЩЕНО:
+- Никаких ботовых комплиментов ("clean setup", "love seeing this", "great point", "completely true", "respect the grind", "noticed the same thing", "listening, go on").
+- Никаких вопросов-анкет ("does it work well with multiple displays?").
+- Без "lol", "haha", "—", #хештегов и эмодзи. Пиши с маленькой буквы как с телефона.
 
 ПЛОХО:
 A: clean app setup, love seeing this style of dev
 B: does it work well with multiple display setups?
 
 ХОРОШО:
-A: tried locking into one niche for 30 days and my reach finally moved
-B: most people pick 5 topics because they run out of ideas on day 10
+A: tried locking into one topic for 30 days and my reach finally moved
+B: most people pick 5 niches because they run out of ideas on day 10
 
 ПОСТЫ:
-${chunk.join('\n\n')}
+${group.join('\n\n')}
 
-ФОРМАТ (ставь --- между каждым постом):
-[номер]) @[автор] ([возраст]) — [точная ссылка /status/...]
+ФОРМАТ (обязательно ставь --- между каждым постом):
+[номер]) @[автор] ([точный возраст]) — [точная ссылка /status/...]
 A: [живой короткий реплай]
 B: [острый короткий реплай]
 ---`;
 
-  const callAi = typeof callGeminiWithFallback === 'function' ? callGeminiWithFallback : callGemini;
-  const ageStr = (d) => {
-    const ts = d ? Date.parse(d) || 0 : 0;
-    const h = ts ? Math.max(0, (Date.now() - ts) / 3600000) : 999;
-    return h >= 900 ? 'recent' : h < 1 ? `${Math.max(1, Math.round(h * 60))}m ago` : h < 48 ? `${Math.round(h)}h ago` : `${Math.round(h / 24)}d ago`;
-  };
+      const { text } = await callAi({
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig: { temperature: 0.75, maxOutputTokens: 4096 }
+      });
 
-  // Берем посты из окна ввода (до 60 штук за запуск) или из кэша
-  let items = input
-    .split(/\n(?=\d+\)\s+@)/)
-    .map((s) => s.trim())
-    .filter((s) => /^\d+\)\s+@/.test(s) && /\/status\/\d+/.test(s))
-    .slice(0, 60);
+      return text
+        .replace(/(^|\n)(A:|B:)\s*(.+)/gm, (_, nl, p, body) =>
+          `${nl}${p} ${body
+            .replace(/\b(lol|haha+|lmao|rofl)\b[,.!?]*\s*/gi, '')
+            .replace(/[\u{1F300}-\u{1FAFF}]/gu, '')
+            .replace(/\s*—\s*/g, ' - ')
+            .trim()}`
+        )
+        .trim();
+    })
+  );
 
-  if (!items.length) {
-    items = (state.latestTweetsCache || []).slice(0, 40).map((t, i) =>
-      `${i + 1}) ${t.author} [${ageStr(t.createdAt)} | ❤️${t.likes || 0}]: "${t.text}"\nСсылка: ${t.url}`
-    );
-  }
-  if (!items.length) return 'Нет постов в кэше. Нажми «Обновить ленту».';
-
-  const myVoice = (state.myTweetsCache || []).slice(0, 4).map((t) => `- "${t.text}"`).join('\n') ||
-    '- "$0 mrr. 209 followers. building with code & ai 1h a day in public."';
-
-  // Режем по 12 постов, чтобы Gemini никогда не терял ссылки и A/B
-  const chunks = [];
-  for (let i = 0; i < items.length; i += 12) chunks.push(items.slice(i, i + 12));
-
-  const results = [];
-  for (let i = 0; i < chunks.length; i += 2) {
-    const wave = chunks.slice(i, i + 2);
-    const waveOut = await Promise.all(
-      wave.map(async (chunk) => {
-        const prompt = `Ты — Reply Radar. Напиши живые реплаи НА КАЖДЫЙ пост ниже (НЕ пропускай номера!).
-
-МОЙ ЖИВОЙ СТИЛЬ (build in public, 1h/day, $0 MRR, casual lowercase English):
-${myVoice}
-
-ПОСТЫ:
-${chunk.join('\n\n')}
-
-ПРАВИЛА:
-1. Для КАЖДОГО поста верни точный номер, @автора, возраст, ТОЧНУЮ ссылку https://x.com/.../status/... и ДВА варианта (A и B) на живом разговорном English (1–2 коротких предложения с телефона, без заумных слов).
-2. ЗАПРЕЩЕНО: "Spot on", "Let's get it", "Respect the grind", "Cheat code", "lol", "haha", "lmao", длинное тире "—", #хештеги и любые эмодзи (никаких 🚀, 💀, 🔥, 👀, 🍿, 🛠️!).
-3. Обязательно ставь --- между каждым постом.
-
-ФОРМАТ:
-[номер]) @[автор] ([возраст]) — [точная ссылка /status/...]
-A: [вариант 1 на casual English]
-B: [вариант 2 на casual English или живой вопрос]
----`;
-        const { text } = await callAi({
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.75, maxOutputTokens: 4096 }
-        });
-        return text
-          .replace(/(^|\n)(A:|B:)\s*(.+)/gm, (_, nl, p, body) =>
-            `${nl}${p} ${body
-              .replace(/\b(lol|haha+|lmao|rofl)\b[,.!?]*\s*/gi, '')
-              .replace(/[\u{1F300}-\u{1FAFF}]/gu, '')
-              .replace(/\s*—\s*/g, ' - ')
-              .trim()}`
-          )
-          .trim();
-      })
-    );
-    results.push(...waveOut);
-  }
-  return results.join('\n\n---\n\n');
+  return outParts.join('\n\n---\n\n');
 }
+
+app.post('/api/mark-replied', async (req, res) => {
+  const id = String(req.body?.id || '').trim();
+  if (id) {
+    state.repliedIds = [...new Set([...(state.repliedIds || []), id])];
+    state.latestTweetsCache = (state.latestTweetsCache || []).filter((t) => String(t.id) !== id);
+    await saveState();
+  }
+  res.json({
+    status: 'ok',
+    repliedCount: (state.repliedIds || []).length,
+    tweets: sortTweetsNewestFirst(state.latestTweetsCache.filter(isValidExternalTweet))
+  });
+});
 
 app.post('/api/run-bot', async (req, res) => {
   try {
     const { botId = '', systemPrompt = '', input = '', images = [], offset = 0 } = req.body || {};
 
+    // Перехватываем Reply Radar ДО buildPerBotPrompt — больше никакой ошибки "chunk is not defined"
     if (botId === 'reply-radar' || /reply|репла/i.test(systemPrompt)) {
-      const text = await runReplyRadarInChunks(input);
-      return res.json({ status: 'ok', model: 'chunked-reply-radar', text });
+      const text = await runReplyRadarBatch(input, offset);
+      return res.json({ status: 'ok', model: 'reply-batch', text });
     }
 
-    const finalPrompt = await buildPerBotPrompt(botId, systemPrompt, input);
-
+    const finalPrompt = await buildPerBotPrompt(botId, systemPrompt, input, offset);
     const parts = [{ text: finalPrompt }];
     if (Array.isArray(images)) {
-      for (const img of images.slice(0, 4)) {
-        if (img?.data && img?.mimeType) {
-          parts.push({
-            inlineData: {
-              mimeType: img.mimeType,
-              data: img.data
-            }
-          });
-        }
-      }
+      images.slice(0, 4).forEach((img) => {
+        if (img?.data && img?.mimeType) parts.push({ inlineData: { mimeType: img.mimeType, data: img.data } });
+      });
     }
 
-    const { model, text } = await callGeminiWithFallback({
+    const callAi = typeof callGeminiWithFallback === 'function' ? callGeminiWithFallback : callGemini;
+    const { model, text } = await callAi({
       contents: [{ role: 'user', parts }],
       generationConfig: { temperature: 0.75, maxOutputTokens: 8192 }
     });
@@ -1551,6 +1567,7 @@ app.post('/api/run-bot', async (req, res) => {
     res.status(500).json({ status: 'error', error: err.message });
   }
 });
+
 
 // ==========================================
 // 7. ПЕРЕВОДЧИК
