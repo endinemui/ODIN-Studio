@@ -4,7 +4,7 @@ import {
   MessageSquare, BarChart2, FileText, DollarSign, CreditCard, Compass, Cpu,
   Code, GitBranch, ExternalLink, Languages, X, PenTool, Send, Image, Trash2,
   MessageCircle, UserPlus, LayoutGrid, ListChecks, Zap, HelpCircle, Download,
-  Sun, Moon, Columns
+  Sun, Moon, Columns, Shuffle
 } from 'lucide-react';
 import { useTwitterRadar } from './useTwitterRadar';
 import { RadarControlPanel } from './RadarControlPanel';
@@ -64,30 +64,57 @@ function FormattedLine({ line, muted = false }) {
   );
 }
 
+const AUTO_EMOJIS = [
+  [/money|cash|mrr|payout|sales|revenue|profit|price|dollar|\$/i, '💵'],
+  [/brand|deal|sponsor|client|agency|partner|call/i, '🤝'],
+  [/bot|ai|grok|claude|gpt|agent|automat|code|script|api/i, '🤖'],
+  [/viral|hook|fire|hot|trend|boom|hit|growth/i, '🔥'],
+  [/view|eye|impress|reach|traffic|watch/i, '👀'],
+  [/reply|comment|dm|chat|discuss|thread|talk/i, '💬'],
+  [/book|guide|playbook|course|learn|lesson|list|doc/i, '📘'],
+  [/write|post|tweet|newsletter|content|story|log/i, '✍️'],
+  [/saas|app|tool|product|build|ship|launch/i, '🛠️'],
+  [/dead|ghost|silence|noise|spam|pod|zero|fail|trap|bait|pod/i, '💀'],
+  [/fast|speed|quick|hour|day|time|minute/i, '⚡'],
+  [/slow|long|compound|game|patience|year/i, '⏳']
+];
+
+function pickAutoEmoji(title = '', sub = '') {
+  const full = `${title} ${sub}`;
+  for (const [re, em] of AUTO_EMOJIS) {
+    if (re.test(full)) return em;
+  }
+  return '📌';
+}
+
 function MatrixChartCard({ data, tweet, onCopy, copiedId, cid }) {
   const canvasRef = useRef(null);
   const [light, setLight] = useState(true);
   const [watermark, setWatermark] = useState(true);
+  const [seed, setSeed] = useState(0);
 
   useEffect(() => {
     const c = canvasRef.current;
     if (!c || !data) return;
     const ctx = c.getContext('2d');
-    const W = 1200, H = 900;
-    const bg = light ? '#faf7f2' : '#161412';
-    const fg = light ? '#1e1b18' : '#f2ede4';
-    const sub = light ? '#6e685f' : '#9c948a';
-    const axis = light ? '#d4ccc0' : '#3a342c';
+    const W = 1200, H = 920;
+    const bg = light ? '#ffffff' : '#161412';
+    const fg = light ? '#111827' : '#f2ede4';
+    const sub = light ? '#6b7280' : '#9c948a';
+    const faint = light ? '#9ca3af' : '#5e574e';
+    const axis = light ? '#cbd5e1' : '#3d362e';
 
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, W, H);
 
+    // Заголовок
     ctx.fillStyle = fg;
-    ctx.font = 'bold 38px Manrope, system-ui, sans-serif';
+    ctx.font = 'bold 36px Manrope, system-ui, sans-serif';
     ctx.textAlign = 'left';
-    ctx.fillText(data.title || '2x2 Matrix', 64, 74);
+    ctx.fillText(data.title || '2x2 Matrix', 56, 66);
 
-    const cx = 600, cy = 485, padX = 115, padTop = 148, padBot = 825;
+    // Оси и стрелочки
+    const cx = 600, cy = 495, padX = 95, padTop = 148, padBot = 845;
     ctx.strokeStyle = axis;
     ctx.lineWidth = 2;
     ctx.beginPath();
@@ -95,54 +122,102 @@ function MatrixChartCard({ data, tweet, onCopy, copiedId, cid }) {
     ctx.moveTo(cx, padTop); ctx.lineTo(cx, padBot);
     ctx.stroke();
 
+    const drawArrow = (x, y, dx, dy) => {
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x - dx * 10 - dy * 5, y - dy * 10 + dx * 5);
+      ctx.lineTo(x - dx * 10 + dy * 5, y - dy * 10 - dx * 5);
+      ctx.closePath();
+      ctx.fillStyle = axis;
+      ctx.fill();
+    };
+    drawArrow(cx, padTop, 0, -1);
+    drawArrow(cx, padBot, 0, 1);
+    drawArrow(padX, cy, -1, 0);
+    drawArrow(W - padX, cy, 1, 0);
+
+    // Подписи осей
     ctx.fillStyle = fg;
-    ctx.font = '600 21px Manrope, system-ui, sans-serif';
+    ctx.font = '600 20px Manrope, system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(data.topLabel || data.top_label || '↑ High', cx, 130);
-    ctx.fillText(data.bottomLabel || data.bottom_label || '↓ Low', cx, 858);
+    ctx.fillText(data.topLabel || data.top_label || '↑ High', cx, 128);
+    ctx.fillText(data.bottomLabel || data.bottom_label || '↓ Low', cx, 878);
     ctx.textAlign = 'left';
-    ctx.fillText(data.leftLabel || data.left_label || '← Fast', 32, cy - 14);
+    ctx.fillText(data.leftLabel || data.left_label || '← Fast', 28, cy - 16);
     ctx.textAlign = 'right';
-    ctx.fillText(data.rightLabel || data.right_label || 'Slow →', W - 32, cy - 14);
+    ctx.fillText(data.rightLabel || data.right_label || 'Slow →', W - 28, cy - 16);
+
+    // Ненавязчивые подписи углов квадрантов (если есть)
+    const cl = data.cornerLabels || data.corner_labels;
+    if (cl) {
+      ctx.fillStyle = faint;
+      ctx.font = '500 14px Manrope, system-ui, sans-serif';
+      if (cl.tl) { ctx.textAlign = 'left'; ctx.fillText(cl.tl, 105, 165); }
+      if (cl.tr) { ctx.textAlign = 'right'; ctx.fillText(cl.tr, W - 105, 165); }
+      if (cl.bl) { ctx.textAlign = 'left'; ctx.fillText(cl.bl, 105, 832); }
+      if (cl.br) { ctx.textAlign = 'right'; ctx.fillText(cl.br, W - 105, 832); }
+    }
+
+    // Хаотичные непересекающиеся якоря по квадрантам (перемешиваются по seed)
+    const pools = [
+      [[0.22, 0.22], [0.76, 0.16], [0.46, 0.56], [0.80, 0.84], [0.18, 0.82]],
+      [[0.24, 0.18], [0.78, 0.30], [0.44, 0.72], [0.16, 0.62], [0.82, 0.86]],
+      [[0.20, 0.26], [0.74, 0.20], [0.52, 0.60], [0.22, 0.84], [0.82, 0.80]],
+      [[0.26, 0.20], [0.76, 0.32], [0.42, 0.56], [0.18, 0.82], [0.78, 0.84]]
+    ];
 
     const q = data.quadrants || data;
-    const drawQuad = (items = [], qx, qy, dotColor) => {
-      if (!Array.isArray(items)) return;
-      items.slice(0, 3).forEach((item, idx) => {
-        const y = qy + idx * 102;
-        ctx.fillStyle = dotColor;
-        ctx.beginPath();
-        ctx.arc(qx, y, 7, 0, Math.PI * 2);
-        ctx.fill();
+    const drawScatterQuad = (items = [], xMin, yMin, boxW, boxH, poolIdx) => {
+      if (!Array.isArray(items) || !items.length) return;
+      const list = items.slice(0, 5);
+      const pool = pools[(poolIdx + seed) % pools.length];
+      const chosenAnchors = list.length === 2 ? [pool[0], pool[3]] : pool;
 
+      list.forEach((item, idx) => {
+        const anchor = chosenAnchors[idx % chosenAnchors.length];
         const title = typeof item === 'string' ? item : item.title || item.name || '';
         const subtitle = typeof item === 'string' ? '' : item.sub || item.desc || '';
+        const emoji = (typeof item === 'object' && item.emoji) || pickAutoEmoji(title, subtitle);
 
+        // Лёгкий органический сдвиг (не вылезает за рамки)
+        const hash = [...title].reduce((a, ch) => a + ch.charCodeAt(0), 0) + seed * 17 + idx * 31;
+        const jx = ((hash % 29) - 14);
+        const jy = (((hash * 7) % 21) - 10);
+
+        const px = xMin + anchor[0] * boxW + jx;
+        const py = yMin + anchor[1] * boxH + jy;
+
+        // Эмодзи
+        ctx.font = '30px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(emoji, px, py);
+
+        // Жирная подпись по центру под эмодзи
         ctx.fillStyle = fg;
-        ctx.font = 'bold 23px Manrope, system-ui, sans-serif';
-        ctx.textAlign = 'left';
-        ctx.fillText(String(title).slice(0, 28), qx + 22, y + 7);
+        ctx.font = 'bold 17px Manrope, system-ui, sans-serif';
+        ctx.fillText(String(title).slice(0, 24), px, py + 24);
 
+        // Мелкое пояснение под ней
         if (subtitle) {
           ctx.fillStyle = sub;
-          ctx.font = '17px Manrope, system-ui, sans-serif';
-          ctx.fillText(String(subtitle).slice(0, 38), qx + 22, y + 35);
+          ctx.font = '13px Manrope, system-ui, sans-serif';
+          ctx.fillText(String(subtitle).slice(0, 34), px, py + 43);
         }
       });
     };
 
-    drawQuad(q.topLeft || q.top_left || q.tl, 150, 225, '#b35434');
-    drawQuad(q.topRight || q.top_right || q.tr, 650, 225, '#3f6a4e');
-    drawQuad(q.bottomLeft || q.bottom_left || q.bl, 150, 565, '#9d7a47');
-    drawQuad(q.bottomRight || q.bottom_right || q.br, 650, 565, '#6b655e');
+    drawScatterQuad(q.topLeft || q.top_left || q.tl, 165, 195, 365, 225, 0);
+    drawScatterQuad(q.topRight || q.top_right || q.tr, 670, 195, 365, 225, 1);
+    drawScatterQuad(q.bottomLeft || q.bottom_left || q.bl, 165, 555, 365, 225, 2);
+    drawScatterQuad(q.bottomRight || q.bottom_right || q.br, 670, 555, 365, 225, 3);
 
     if (watermark) {
-      ctx.fillStyle = sub;
-      ctx.font = '16px Manrope, system-ui, sans-serif';
+      ctx.fillStyle = faint;
+      ctx.font = '15px Manrope, system-ui, sans-serif';
       ctx.textAlign = 'right';
-      ctx.fillText('@0xAndrey_', W - 44, H - 24);
+      ctx.fillText('by @0xAndrey_', W - 40, H - 22);
     }
-  }, [data, light, watermark]);
+  }, [data, light, watermark, seed]);
 
   const downloadPng = () => {
     const a = document.createElement('a');
@@ -158,6 +233,9 @@ function MatrixChartCard({ data, tweet, onCopy, copiedId, cid }) {
           <LayoutGrid className="w-3.5 h-3.5" /> Сетка 2×2
         </span>
         <div className="flex items-center gap-1.5 flex-wrap">
+          <button onClick={() => setSeed((s) => s + 1)} className="odin-btn odin-btn-secondary text-xs px-2.5 py-1 rounded-lg flex items-center gap-1" title="Разбросать точки иначе">
+            <Shuffle className="w-3 h-3" /><span>Перемешать</span>
+          </button>
           <button onClick={() => setLight((v) => !v)} className="odin-btn odin-btn-secondary text-xs px-2.5 py-1 rounded-lg flex items-center gap-1">
             {light ? <Moon className="w-3 h-3" /> : <Sun className="w-3 h-3" />}
             <span>{light ? 'Тёмная' : 'Светлая'}</span>
@@ -181,7 +259,7 @@ function MatrixChartCard({ data, tweet, onCopy, copiedId, cid }) {
         </div>
       </div>
       {tweet && <div style={{ color: 'var(--text-primary)' }} className="text-sm">{tweet}</div>}
-      <canvas ref={canvasRef} width={1200} height={900} style={{ borderColor: 'var(--border)' }} className="w-full h-auto rounded-lg border" />
+      <canvas ref={canvasRef} width={1200} height={920} style={{ borderColor: 'var(--border)' }} className="w-full h-auto rounded-lg border" />
     </div>
   );
 }

@@ -37,9 +37,47 @@ const NICHE_SEARCH_QUERIES = [
   'site:x.com "zero to" OR "$0 mrr" "saas" OR "indie"'
 ];
 
-const BROWSER_UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const BROWSER_UA = 'ODIN-Studio-Radar/3.2 (+https://github.com/endinemui/ODIN-Studio)';
 
+async function fetchViaSyndication(username) {
+  try {
+    const url = `https://syndication.twitter.com/srv/timeline-profile/screen-name/${encodeURIComponent(username)}`;
+    const res = await fetch(url, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; ODIN-Radar/3.2)', Accept: 'text/html' },
+      signal: AbortSignal.timeout(10000)
+    });
+    if (!res.ok) return null;
+    const html = await res.text();
+    const match = html.match(/<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/);
+    if (!match) return null;
+    const entries = JSON.parse(match[1])?.props?.pageProps?.timeline?.entries || [];
+    const tweets = entries
+      .map((e) => e?.content?.tweet)
+      .filter(Boolean)
+      .map((t) => {
+        const handle = t.user?.screen_name || username;
+        const id = String(t.id_str || t.id || '');
+        return {
+          id,
+          author: `@${handle}`,
+          authorFollowers: t.user?.followers_count || 0,
+          via: `@${username}`,
+          text: (t.full_text || t.text || '').replace(/\s+/g, ' ').trim(),
+          likes: t.favorite_count || 0,
+          replies: t.reply_count || 0,
+          reposts: t.retweet_count || 0,
+          views: 0,
+          createdAt: t.created_at || null,
+          url: id ? `https://x.com/${handle}/status/${id}` : ''
+        };
+      })
+      .filter((t) => t.text.length > 0 && !isLoginWallText(t.text) && !isJinaProfileDump(t))
+      .slice(0, 12);
+    return tweets.length ? tweets : null;
+  } catch {
+    return null;
+  }
+}
 const app = express();
 app.use(cors());
 app.use(express.json({ limit: '15mb' }));
@@ -390,6 +428,7 @@ async function fetchUserTweets(username) {
   const cleanUser = username.replace('@', '').trim();
   const sources = [
     ['FxTwitterAPI', fetchViaFxTwitterApi],
+    ['Syndication', fetchViaSyndication],
     ['FxTwitterRSS', fetchViaFxTwitterRss]
   ];
 
@@ -778,12 +817,13 @@ const HUMAN_WRITING_RULES = `КРИТИЧЕСКИЕ ПРАВИЛА ЯЗЫКА И
    - КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО присваивать цифры чужих аккаунтов ($7.9k, 8.8k followers, 8 Grok bots, 30 brand deals).
    - НИКОГДА не упоминай ники вроде @0xAndrey_ или @Denche2005 в заголовках или текстах постов.
 4. ЖЕСТКИЙ БАН НА МУСОР И ИИ-ШТАМПЫ:
+  - СЕЙЧАС ДЕКАБРЬ 2026 ГОДА (никогда не пиши "in 2025").
    - СТРОГО ЗАПРЕЩЕНЫ слова "lol", "haha", "lmao", "rofl" — вообще никогда не вставляй их в реплаи и посты!
    - Запрещено длинное тире "—" (ставь обычный дефис "-", запятую или точку).
    - Запрещены markdown-звездочки (**слово**) и хештеги (#buildinpublic и т.п.).
    - Запрещены ярлыки "Hook:", "Body:", "CTA:", "Вариант 1:".
    - Запрещены ИИ-фразы: "Spot on", "The era of X is over", "Let's dive in", "Drop your thoughts below", "Couldn't agree more", "Here's why 👇".`;
-
+  
 async function generateMultiBotContent(tweets) {
   if (!process.env.GEMINI_API_KEY || !tweets.length) return;
 
@@ -809,11 +849,15 @@ ${freshReplyFeedText}
 ${hnText}
 
 ${HUMAN_WRITING_RULES}
+СТИЛЬ РЕПЛАЕВ (КАК @Denche2005 И @MaximLevoshin, 5–15 СЛОВ, БЕЗ КОМПЛИМЕНТОВ):
+ПЛОХО (ЗАПРЕЩЕНО): "clean app setup, love seeing this", "does it work well with multiple displays?", "noticed the exact same thing"
+ХОРОШО — A (личный опыт/факт как @Denche2005): "locked into one topic for 30 days and my reach finally moved"
+ХОРОШО — B (острый короткий вывод как @MaximLevoshin): "most people pick 5 topics because they run out of ideas on day 10"
 
 Верни ответ СТРОГО в JSON:
 {
   "ready_posts": "4 ПОЛНОСТЬЮ ГОТОВЫХ ПОСТА строго на живом разговорном английском (раздели через ---). Внутри каждого блока ТОЛЬКО сам текст поста без заголовков, сразу копировать в X (lowercase, короткие строки, честный процесс от $0 MRR и 1h/day).",
-  "reply_radar": "Сделай реплаи СТРОГО ПО ПОРЯДКУ НА КАЖДЫЙ ПОСТ С 1 ПО ${autoReplyCount} ИЗ СПИСКА ВЫШЕ (1 -> 1, 2 -> 2, ... ${autoReplyCount} -> ${autoReplyCount}, никого не пропускай и не меняй порядок!). Тексты A и B СТРОГО НА ЖИВОМ РАЗГОВОРНОМ АНГЛИЙСКОМ! Без вводного заголовка, сразу с 1) и ставь --- между каждым постом:\\n1) @[автор] ([возраст]) — [точная ссылка /status/... из списка]\\nA: [короткий разговорный English реплай]\\nB: [короткий разговорный English реплай/вопрос]\\n---",
+  "reply_radar": "Сделай живые реплаи (5–15 слов, без комплиментов, без lol/haha, без пересказа) СТРОГО ПО ПОРЯДКУ НА КАЖДЫЙ ПОСТ С 1 ПО ${autoReplyCount} ИЗ СПИСКА ВЫШЕ (копируй точный возраст [..ago] и точную ссылку!). Без вводного заголовка, сразу с 1) и ставь --- между каждым постом:\n1) @[автор] ([возраст]) — [ссылка /status/...]\nA: [личный факт/опыт как Denche2005]\nB: [острый короткий удар как MaximLevoshin]\n---",
   "researcher": "На русском разбери: 1) Что пробивает охваты в ленте сегодня. 2) 2 свежие темы с X и HN и по 1 готовой английской идее/хуку под каждую.",
   "hook_lab": "1) РАЗБОР ХУКОВ ДНЯ (коротко по-русски + сами цитаты хуков на EN).\\n---\\n2) 6 ГОТОВЫХ ХУКОВ НА ЖИВОМ РАЗГОВОРНОМ АНГЛИЙСКОМ.\\n---\\n3) 3 ГОТОВЫХ ПОСТА НА ЖИВОМ АНГЛИЙСКОМ (каждый через ---) + 2 английские концовки под реплаи.",
   "news_radar": "Кратко инфоповоды дня на русском + под каждый 1 готовый короткий твит НА АНГЛИЙСКОМ.",
@@ -1185,9 +1229,9 @@ ${hnText}
 
 ${HUMAN_WRITING_RULES}
 
-Верни 2 блока через ---. В КАЖДОМ блоке строго 2 строки (TWEET: и MATRIX_JSON: в одну строку валидного JSON, по 2 коротких пункта в каждый квадрант):
+Верни 2 блока через ---. В КАЖДОМ блоке строго 2 строки (TWEET: и MATRIX_JSON: в одну строку валидного JSON, по 3-4 коротких пункта с emoji в каждый квадрант):
 TWEET: [короткая 1-строчная зацепка/вопрос на живом English]
-MATRIX_JSON: {"title":"Заголовок сетки на English (3-5 слов)","topLabel":"↑ Верхняя ось","bottomLabel":"↓ Нижняя ось","leftLabel":"← Левая ось","rightLabel":"Правая ось →","quadrants":{"topLeft":[{"title":"Коротко","sub":"пояснение 3-4 слова"},{"title":"Коротко","sub":"пояснение"}],"topRight":[{"title":"Коротко","sub":"пояснение"},{"title":"Коротко","sub":"пояснение"}],"bottomLeft":[{"title":"Коротко","sub":"пояснение"},{"title":"Коротко","sub":"пояснение"}],"bottomRight":[{"title":"Коротко","sub":"пояснение"},{"title":"Коротко","sub":"пояснение"}]}}
+MATRIX_JSON: {"title":"Заголовок сетки на English","topLabel":"↑ Верхняя ось","bottomLabel":"↓ Нижняя ось","leftLabel":"← Левая ось","rightLabel":"Правая ось →","cornerLabels":{"tl":"Sweet spot","tr":"Long game","bl":"Quick noise","br":"Dead end"},"quadrants":{"topLeft":[{"emoji":"🤝","title":"Коротко","sub":"пояснение 2-4 слова"},{"emoji":"🛠️","title":"Коротко","sub":"пояснение"},{"emoji":"🔥","title":"Коротко","sub":"пояснение"}],"topRight":[{"emoji":"📈","title":"Коротко","sub":"пояснение"},{"emoji":"🤖","title":"Коротко","sub":"пояснение"},{"emoji":"📘","title":"Коротко","sub":"пояснение"}],"bottomLeft":[{"emoji":"💬","title":"Коротко","sub":"пояснение"},{"emoji":"⚡","title":"Коротко","sub":"пояснение"},{"emoji":"👀","title":"Коротко","sub":"пояснение"}],"bottomRight":[{"emoji":"💀","title":"Коротко","sub":"пояснение"},{"emoji":"🕳️","title":"Коротко","sub":"пояснение"},{"emoji":"⏳","title":"Коротко","sub":"пояснение"}]}}
 ---`;
     }
 
@@ -1207,7 +1251,7 @@ ${HUMAN_WRITING_RULES}
 ---
 2) ПОСТ 1 — Вопрос на 40+ реплаев по горячей теме из ленты (1–2 строки на живом English, без заголовков).
 ---
-3) ПОСТ 2 — Виральная сетка 2x2 на актуальную тему (строго 2 строки: TWEET: ... и MATRIX_JSON: {...} с 2 пунктами в каждый квадрант).
+3) ПОСТ 2 — Виральная сетка 2x2 на актуальную тему (строго 2 строки: TWEET: ... и MATRIX_JSON: {...} с полем cornerLabels и по 3-4 пункта в каждый квадрант, у каждого пункта поля emoji, title и sub).
 ---
 4) ПОСТ 3 — Практический инсайт / мини-разбор свежей тулзы или тренда с HN/X (через > или ->, на живом English).
 ---
@@ -1372,6 +1416,36 @@ ${inp}`;
 }
 
 async function runReplyRadarInChunks(input = '') {
+  const prompt = `Ты пишешь живые реплаи в X от лица инди-билдера (строит AI/SaaS проекты с нуля по 1 часу в день, стиль lowercase).
+Напиши по 2 ответа (A и B) НА КАЖДЫЙ пост ниже (не пропускай номера!).
+
+ОБРАЗЕЦ СТИЛЯ:
+- Вариант A (в стиле @Denche2005 — конкретный шрам, личный факт или короткая практика из жизни, 6–15 слов).
+- Вариант B (в стиле @MaximLevoshin — острый короткий вывод, ирония или неожиданный угол без воды, 5–13 слов).
+
+СТРОГО ЗАПРЕЩЕНО (БРАК):
+- Никаких ботовых комплиментов: "clean setup", "love seeing this", "great point", "completely true", "respect the grind", "noticed the same thing", "listening, go on".
+- Никаких вопросов-анкет как от техподдержки ("does it work well with multiple displays?").
+- Никакого пересказа поста своими словами и никаких длинных описаний.
+- Без "lol", "haha", "—", #хештегов и эмодзи. Пиши как живой человек с телефона с маленькой буквы.
+
+ПЛОХО:
+A: clean app setup, love seeing this style of dev
+B: does it work well with multiple display setups?
+
+ХОРОШО:
+A: tried locking into one niche for 30 days and my reach finally moved
+B: most people pick 5 topics because they run out of ideas on day 10
+
+ПОСТЫ:
+${chunk.join('\n\n')}
+
+ФОРМАТ (ставь --- между каждым постом):
+[номер]) @[автор] ([возраст]) — [точная ссылка /status/...]
+A: [живой короткий реплай]
+B: [острый короткий реплай]
+---`;
+
   const callAi = typeof callGeminiWithFallback === 'function' ? callGeminiWithFallback : callGemini;
   const ageStr = (d) => {
     const ts = d ? Date.parse(d) || 0 : 0;
